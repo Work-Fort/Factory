@@ -95,24 +95,26 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 		return err
 	}
 	stores := app.Stores{Repos: store, Settings: store, Uploads: store, Blobs: store, Manifests: store, Removals: store, Trash: store,
-		Staging: files}
-	if cfg.S3.Endpoint == "" {
-		stores.Content, stores.Opener = files, files
-	} else {
+		Queue: store, Staging: files, Local: files}
+	if cfg.S3.Endpoint != "" {
 		objects, err := objectStorage(cfg.S3, files)
 		if err != nil {
 			return err
 		}
-		stores.Content, stores.Signer = objects, objects
+		stores.Remote = objects
 	}
 
 	auth := app.NewAuthorizer(store, projects)
 	registry := app.NewRegistry(stores, auth, registryTokens, time.Now)
+	if err := registry.Start(ctx); err != nil {
+		return fmt.Errorf("blob storage: %w", err)
+	}
 	background.Go(func() { registry.Run(ctx) })
+	background.Go(func() { registry.Transfer(ctx) })
 	health := app.NewHealth(store)
 	api := &httpapi.API{
 		Health:      health,
-		Metrics:     httpapi.NewMetrics(Version, health, registry.Transfers),
+		Metrics:     httpapi.NewMetrics(Version, health, registry),
 		Credentials: app.NewCredentials(store, tokens, time.Now),
 		Exchange:    app.NewExchange(auth, store, store, registryTokens, time.Now),
 		Registry:    registry,

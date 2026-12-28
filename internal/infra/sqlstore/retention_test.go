@@ -40,7 +40,7 @@ func put(t *testing.T, s *sqlstore.Store, repo domain.ImageRepoID, id, tag strin
 		doc["manifests"] = m.Manifests
 	} else {
 		b := domain.Blob{Digest: digest(id), Size: 10}
-		must(t, s.AddBlob(t.Context(), repo, b))
+		must(t, addBlob(t, s, repo, b))
 		m.Blobs = []domain.Descriptor{{Digest: b.Digest, Size: b.Size}}
 		doc["config"] = m.Blobs[0]
 	}
@@ -152,7 +152,7 @@ func TestGarbage(t *testing.T) {
 		put(t, s, r.ID, "5", "", digest("e"))        // to nothing that is there
 		put(t, s, r.ID, "6", "", "")
 		put(t, s, other.ID, "6", "latest", "") // the same image, kept elsewhere
-		must(t, s.AddBlob(ctx, r.ID, domain.Blob{Digest: digest("a"), Size: 100}))
+		must(t, addBlob(t, s, r.ID, domain.Blob{Digest: digest("a"), Size: 100}))
 		_, err := s.CreatePin(ctx, domain.Pin{RepoID: r.ID, Name: "p", Digest: index, Kind: domain.PinDeployed}, domain.Idempotency{})
 		must(t, err)
 
@@ -190,7 +190,7 @@ func TestGarbage(t *testing.T) {
 		if len(left) != 2 || left[0].NamespaceID != r.NamespaceID || left[1].Digest != digest("a") || left[1].Size != 100 {
 			t.Fatalf("removals: %+v", left)
 		}
-		must(t, s.AddBlob(ctx, r.ID, domain.Blob{Digest: digest("a"), Size: 100})) // pushed again
+		must(t, addBlob(t, s, r.ID, domain.Blob{Digest: digest("a"), Size: 100})) // pushed again
 		pending, err := s.BlobRemovalPending(ctx, left[1].BlobKey)
 		must(t, err)
 		if pending {
@@ -244,6 +244,12 @@ func TestUpgrade(t *testing.T) {
 		s, err := sqlstore.Open(ctx, dsn)
 		must(t, err)
 		defer func() { must(t, s.Close()) }()
+		if set, err := s.Settings(ctx); err != nil || set.StorageMode != "" {
+			t.Fatalf("a mode was chosen: %+v, %v", set, err)
+		}
+		if b, err := s.Blob(ctx, "img_1", child); err != nil || b.RemoteSynced || b.Generation != 0 {
+			t.Fatalf("blob: %+v, %v", b, err)
+		}
 		grants, err := s.Grants(ctx)
 		must(t, err)
 		if len(grants) != 2 || grants[0].RepoID != "img_1" || !grants[1].Service() {

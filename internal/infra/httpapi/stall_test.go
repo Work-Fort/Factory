@@ -26,7 +26,7 @@ func (noTokens) Check(string) (domain.RegistryClaims, error) {
 func TestRefusedClientCantHoldItsConnection(t *testing.T) {
 	a := &API{Registry: app.NewRegistry(app.Stores{}, nil, noTokens{}, time.Now),
 		Credentials: app.NewCredentials(nil, nil, time.Now), StallTimeout: 100 * time.Millisecond}
-	a.Metrics = NewMetrics("test", nil, a.Registry.Transfers)
+	a.Metrics = NewMetrics("test", nil, a.Registry)
 	server := httptest.NewServer(a.Server(Listener{}).Handler)
 	defer server.Close()
 	for _, path := range []string{"/v2/a/x/blobs/uploads/up_1", "/api/v1/namespaces", "/v2/token", "/elsewhere"} {

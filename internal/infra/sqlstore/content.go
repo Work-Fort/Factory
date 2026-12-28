@@ -112,26 +112,19 @@ func (s *Store) FinishUpload(ctx context.Context, u domain.Upload, d domain.Dige
 		if err := q.execOne(ctx, `DELETE FROM uploads WHERE id = ? AND repo_id = ? AND size = ?`, u.ID, u.RepoID, u.Offset); err != nil {
 			return err
 		}
-		known, err := q.touchBlob(ctx, u.RepoID, d)
-		if err != nil {
+		known, err := q.publishBlob(ctx, u.RepoID, d, u.Offset)
+		if err != nil || !known {
 			return err
 		}
-		if known {
-			return q.use(ctx, u.RepoID, -u.Offset)
-		}
-		if err := q.keepBlob(ctx, u.RepoID, d); err != nil {
-			return err
-		}
-		return q.exec(ctx, `INSERT INTO blobs (repo_id, digest, size, pushed_at) VALUES (?, ?, ?, ?)`, u.RepoID, d, u.Offset, now())
+		return q.use(ctx, u.RepoID, -u.Offset)
 	})
 }
 
-func (q querier) touchBlob(ctx context.Context, repo domain.ImageRepoID, d domain.Digest) (known bool, err error) {
-	err = q.execOne(ctx, `UPDATE blobs SET pushed_at = ? WHERE repo_id = ? AND digest = ?`, now(), repo, d)
-	if errors.Is(err, domain.ErrNotFound) {
-		return false, nil
-	}
-	return err == nil, err
+// TouchBlob implements domain.BlobStore.
+func (s *Store) TouchBlob(ctx context.Context, repo domain.ImageRepoID, d domain.Digest) error {
+	return s.tx(ctx, func(q querier) error {
+		return q.execOne(ctx, `UPDATE blobs SET pushed_at = ? WHERE repo_id = ? AND digest = ?`, now(), repo, d)
+	})
 }
 
 // StaleUploads implements domain.UploadStore.
@@ -140,32 +133,16 @@ func (s *Store) StaleUploads(ctx context.Context, before time.Time) ([]domain.Up
 }
 
 func scanBlob(scan func(...any) error) (b domain.Blob, err error) {
-	return b, notFound(scan(&b.Digest, &b.Size))
+	return b, notFound(scan(&b.Digest, &b.Size, &b.Generation, &b.RemoteSynced))
 }
 
 func (q querier) blob(ctx context.Context, repo domain.ImageRepoID, d domain.Digest) (domain.Blob, error) {
-	return scanBlob(q.row(ctx, `SELECT digest, size FROM blobs WHERE repo_id = ? AND digest = ?`, repo, d).Scan)
+	return scanBlob(q.row(ctx, `SELECT digest, size, generation, remote_synced FROM blobs WHERE repo_id = ? AND digest = ?`, repo, d).Scan)
 }
 
 // Blob implements domain.BlobStore.
 func (s *Store) Blob(ctx context.Context, repo domain.ImageRepoID, d domain.Digest) (domain.Blob, error) {
 	return s.reader().blob(ctx, repo, d)
-}
-
-// AddBlob implements domain.BlobStore.
-func (s *Store) AddBlob(ctx context.Context, repo domain.ImageRepoID, b domain.Blob) error {
-	return s.tx(ctx, func(q querier) error {
-		if known, err := q.touchBlob(ctx, repo, b.Digest); err != nil || known {
-			return err
-		}
-		if err := q.use(ctx, repo, b.Size); err != nil {
-			return err
-		}
-		if err := q.keepBlob(ctx, repo, b.Digest); err != nil {
-			return err
-		}
-		return q.exec(ctx, `INSERT INTO blobs (repo_id, digest, size, pushed_at) VALUES (?, ?, ?, ?)`, repo, b.Digest, b.Size, now())
-	})
 }
 
 // DeleteBlob implements domain.BlobStore.
@@ -188,13 +165,17 @@ func (s *Store) DeleteBlob(ctx context.Context, repo domain.ImageRepoID, d domai
 		if err := q.use(ctx, repo, -b.Size); err != nil {
 			return err
 		}
+		if err := q.exec(ctx, `INSERT INTO blob_removals (repo_id, digest, namespace_id, size)
+			SELECT id, CAST(? AS TEXT), namespace_id, CAST(? AS BIGINT) FROM repositories WHERE id = ? ON CONFLICT DO NOTHING`, d, b.Size, repo); err != nil {
+			return err
+		}
 		return q.exec(ctx, `DELETE FROM blobs WHERE repo_id = ? AND digest = ?`, repo, d)
 	})
 }
 
 // UnusedBlobs implements domain.BlobStore.
 func (s *Store) UnusedBlobs(ctx context.Context, repo domain.ImageRepoID, before time.Time) ([]domain.Blob, error) {
-	return all(ctx, s.reader(), scanBlob, `SELECT b.digest, b.size FROM blobs b WHERE b.repo_id = ? AND b.pushed_at < ?
+	return all(ctx, s.reader(), scanBlob, `SELECT b.digest, b.size, b.generation, b.remote_synced FROM blobs b WHERE b.repo_id = ? AND b.pushed_at < ?
 		AND NOT EXISTS (SELECT 1 FROM manifest_blobs m WHERE m.repo_id = b.repo_id AND m.blob = b.digest)`, repo, before.UnixMilli())
 }
 

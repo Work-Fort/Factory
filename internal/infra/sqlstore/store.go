@@ -67,6 +67,7 @@ var (
 	_ domain.TagPolicyStore     = (*Store)(nil)
 	_ domain.ImageStore         = (*Store)(nil)
 	_ domain.GarbageStore       = (*Store)(nil)
+	_ domain.ReplicationStore   = (*Store)(nil)
 )
 
 // IsPostgres reports whether db is a PostgreSQL URL and not a file.

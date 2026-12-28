@@ -26,6 +26,11 @@ const (
 type Blob struct {
 	Digest Digest
 	Size   int64
+	// Generation goes up with every push, also over deletions, so that work on
+	// an earlier push can't be taken for work on this one.
+	Generation int64
+	// RemoteSynced says that object storage has the bytes.
+	RemoteSynced bool
 }
 
 // Upload is a resumable blob upload. Offset is how much of it has arrived.

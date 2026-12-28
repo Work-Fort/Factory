@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"time"
@@ -20,8 +21,8 @@ import (
 // the quotas, so also how far an upload can go over them on the disk.
 const stepBytes = 8 << 20
 
-// Stores are the ports that Registry works on. Of Opener and Signer one is set:
-// it says whether Factory serves blobs or links to them.
+// Stores are the ports that Registry works on. Remote is nil without object
+// storage.
 type Stores struct {
 	Repos     domain.RepositoryResolver
 	Settings  domain.SettingsReader
@@ -30,10 +31,10 @@ type Stores struct {
 	Manifests domain.ManifestStore
 	Removals  domain.RemovalStore
 	Trash     domain.GarbageStore
+	Queue     domain.ReplicationStore
 	Staging   domain.UploadStaging
-	Content   domain.BlobContent
-	Opener    domain.BlobOpener
-	Signer    domain.BlobSigner
+	Local     domain.LocalContent
+	Remote    domain.RemoteContent
 }
 
 // Registry does what /v2/ asks for. One process works on a storage at a time:
@@ -47,6 +48,9 @@ type Registry struct {
 	slots   slots
 	barrier *barrier
 	now     func() time.Time
+
+	transfers *transfers
+	counts    counts
 }
 
 // patience is how long a change waits while garbage is collected, before the
@@ -56,7 +60,7 @@ const patience = 10 * time.Second
 // NewRegistry returns a Registry.
 func NewRegistry(s Stores, auth *Authorizer, tokens domain.RegistryTokens, now func() time.Time) *Registry {
 	return &Registry{Stores: s, auth: auth, tokens: tokens, repos: newLocks(), uploads: newLocks(), now: now,
-		barrier: &barrier{patience: patience}}
+		barrier: &barrier{patience: patience}, transfers: newTransfers()}
 }
 
 // Target is a repository that a token's bearer may use as it asked to.
@@ -136,40 +140,45 @@ type Download struct {
 
 // Download finds a blob's content.
 func (r *Registry) Download(ctx context.Context, t Target, d domain.Digest) (Download, error) {
-	b, err := r.Blobs.Blob(ctx, t.Repo.ID, d)
-	if err != nil {
-		return Download{}, err
-	}
-	out := Download{Blob: b}
-	if r.Signer == nil {
-		out.Content, err = r.Opener.Open(ctx, t.key(d))
-		return out, err
-	}
 	set, err := r.Settings.Settings(ctx)
 	if err != nil {
 		return Download{}, err
 	}
-	out.URL, err = r.Signer.SignedURL(ctx, t.key(d), set.SignedURLTTL)
-	return out, err
+	key := t.key(d)
+	b, content, here, err := find(ctx, r, set, key, r.Local.Open)
+	if err != nil || here {
+		return Download{Blob: b, Content: content}, err
+	}
+	url, err := r.Remote.SignedURL(ctx, key, set.SignedURLTTL)
+	return Download{Blob: b, URL: url}, err
 }
 
 // DeleteBlob deletes a blob that no manifest refers to.
 func (r *Registry) DeleteBlob(ctx context.Context, t Target, d domain.Digest) error {
+	key := t.key(d)
+	if err := r.forgetBlob(ctx, key); err != nil {
+		return err
+	}
+	r.dropBlob(ctx, key)
+	return nil
+}
+
+func (r *Registry) forgetBlob(ctx context.Context, key domain.BlobKey) error {
 	leave, err := r.barrier.enter(ctx)
 	if err != nil {
 		return err
 	}
 	defer leave()
-	defer r.repos.alone(string(t.Repo.ID))()
-	return r.dropBlob(ctx, t.key(d))
+	defer r.repos.alone(string(key.RepoID))()
+	return r.Blobs.DeleteBlob(ctx, key.RepoID, key.Digest)
 }
 
-// dropBlob needs the repository alone.
-func (r *Registry) dropBlob(ctx context.Context, key domain.BlobKey) error {
-	if err := r.Blobs.DeleteBlob(ctx, key.RepoID, key.Digest); err != nil {
-		return err
+// dropBlob deletes the bytes of a blob whose record is gone. If that fails,
+// Tidy tries again.
+func (r *Registry) dropBlob(ctx context.Context, key domain.BlobKey) {
+	if _, err := r.removeBlob(context.WithoutCancel(ctx), key); err != nil {
+		slog.Warn("the content of a deleted blob is still there", "image_repo_id", key.RepoID, "digest", key.Digest, "err", err)
 	}
-	return r.Content.Delete(context.WithoutCancel(ctx), key)
 }
 
 // StartUpload begins an upload.
@@ -245,7 +254,13 @@ func (r *Registry) dropUpload(ctx context.Context, u domain.Upload) {
 // Finish adds the last of an upload, and makes it the blob d.
 func (r *Registry) Finish(ctx context.Context, t Target, id string, offset *int64, body io.Reader, d domain.Digest) error {
 	defer r.uploads.alone(id)()
-	if _, err := r.append(ctx, t, id, offset, body); err != nil {
+	if _, err := r.append(ctx, t, id, offset, body); errors.Is(err, fs.ErrNotExist) {
+		// It may have been committed when the process ended: Commit knows. But
+		// then nothing can be added.
+		if n, _ := io.ReadFull(body, make([]byte, 1)); n > 0 {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	leave, err := r.barrier.enter(ctx)
@@ -259,13 +274,38 @@ func (r *Registry) Finish(ctx context.Context, t Target, id string, offset *int6
 	if err != nil {
 		return err
 	}
-	if err := r.Content.Commit(ctx, u, t.key(d)); err != nil {
+	content, err := r.home(ctx)
+	if err != nil {
+		return err
+	}
+	if err := content.Commit(ctx, u, t.key(d)); err != nil {
 		if errors.Is(err, domain.ErrDigestMismatch) {
 			r.dropUpload(ctx, u)
 		}
 		return err
 	}
-	return r.Uploads.FinishUpload(context.WithoutCancel(ctx), u, d)
+	return r.finish(ctx, u, d)
+}
+
+// home is where the bytes of a push go first. It needs the barrier, which the
+// storage mode changes behind.
+func (r *Registry) home(ctx context.Context) (domain.BlobContent, error) {
+	set, err := r.Settings.Settings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if r.mode(set) == domain.StorageS3 {
+		return r.Remote, nil
+	}
+	return r.Local, nil
+}
+
+func (r *Registry) finish(ctx context.Context, u domain.Upload, d domain.Digest) error {
+	err := r.Uploads.FinishUpload(context.WithoutCancel(ctx), u, d)
+	if err == nil {
+		r.transfers.nudge()
+	}
+	return err
 }
 
 // Cancel drops an upload.
@@ -313,19 +353,43 @@ func (r *Registry) Mount(ctx context.Context, t Target, from string, d domain.Di
 	if err != nil || source.Repo.ID == t.Repo.ID {
 		return err == nil, err
 	}
-	_, err = r.Blobs.Blob(ctx, t.Repo.ID, d)
-	known := err == nil
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
-		return false, err
+	if err := r.Blobs.TouchBlob(ctx, t.Repo.ID, d); !errors.Is(err, domain.ErrNotFound) {
+		return err == nil, err // known here already
 	}
-	// The record comes first, since it checks the quota.
-	if err := r.Blobs.AddBlob(ctx, t.Repo.ID, b); err != nil || known {
-		return err == nil, err
+	err = r.copyBlob(ctx, source.key(d), t, b)
+	if errors.Is(err, fs.ErrNotExist) {
+		// The source isn't on the disk, so the client has to upload the blob.
+		if b.RemoteSynced && r.Remote != nil {
+			r.transfers.want(source.key(d), b.Generation)
+		}
+		return false, nil
 	}
-	if err := r.Content.Copy(ctx, source.key(d), t.key(d)); err != nil {
-		return false, errors.Join(err, r.Blobs.DeleteBlob(context.WithoutCancel(ctx), t.Repo.ID, d))
+	return err == nil, err
+}
+
+// copyBlob gives t the blob b. An upload stands for it until its bytes are
+// durable: that reserves the quota, and if the process ends Tidy drops it.
+func (r *Registry) copyBlob(ctx context.Context, from domain.BlobKey, t Target, b domain.Blob) error {
+	content, err := r.home(ctx)
+	if err != nil {
+		return err
 	}
-	return true, nil
+	u, err := r.StartUpload(ctx, t)
+	if err != nil {
+		return err
+	}
+	defer r.uploads.alone(u.ID)()
+	if err = r.Uploads.AdvanceUpload(ctx, u.ID, 0, b.Size); err == nil {
+		u.Offset = b.Size
+		err = content.Copy(ctx, from, t.key(b.Digest))
+	}
+	if err == nil {
+		err = r.finish(ctx, u, b.Digest)
+	}
+	if err != nil {
+		r.dropUpload(ctx, u)
+	}
+	return err
 }
 
 // PutManifest stores a manifest under a tag, a digest or both. Reading body
@@ -426,35 +490,54 @@ func (r *Registry) collect(ctx context.Context, repo domain.ImageRepository) (Co
 	if err != nil {
 		return out, err
 	}
-	leave, err := r.barrier.enter(ctx)
-	if err != nil {
-		return out, err
-	}
-	defer leave()
-	defer r.repos.alone(string(repo.ID))()
-	unused, err := r.Blobs.UnusedBlobs(ctx, repo.ID, r.now().Add(-set.GCGrace))
-	if err != nil {
-		return out, err
-	}
+	unused, err := r.forgetUnused(ctx, repo.ID, r.now().Add(-set.GCGrace))
 	for _, b := range unused {
-		if err := r.dropBlob(ctx, domain.BlobKey{NamespaceID: repo.NamespaceID, RepoID: repo.ID, Digest: b.Digest}); err != nil {
-			return out, err
-		}
+		r.dropBlob(ctx, domain.BlobKey{NamespaceID: repo.NamespaceID, RepoID: repo.ID, Digest: b.Digest})
 		out.Blobs++
 		out.Bytes += b.Size
 	}
-	return out, nil
+	return out, err
 }
 
-const tidyEvery = 10 * time.Minute
+// forgetUnused deletes the records of unused blobs, and returns those deleted.
+func (r *Registry) forgetUnused(ctx context.Context, repo domain.ImageRepoID, before time.Time) ([]domain.Blob, error) {
+	leave, err := r.barrier.enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	defer r.repos.alone(string(repo))()
+	unused, err := r.Blobs.UnusedBlobs(ctx, repo, before)
+	if err != nil {
+		return nil, err
+	}
+	for i, b := range unused {
+		if err := r.Blobs.DeleteBlob(ctx, repo, b.Digest); err != nil {
+			return unused[:i], err
+		}
+	}
+	return unused, nil
+}
+
+const (
+	tidyEvery      = 10 * time.Minute
+	reconcileEvery = 6 * time.Hour
+)
 
 // Run tidies up regularly until ctx ends.
 func (r *Registry) Run(ctx context.Context) {
 	ticker := time.NewTicker(tidyEvery)
 	defer ticker.Stop()
+	var reconciled time.Time
 	for {
 		if err := r.Tidy(ctx); err != nil && ctx.Err() == nil {
 			slog.Warn("could not tidy the storage", "err", err)
+		}
+		if time.Since(reconciled) >= reconcileEvery {
+			if err := r.Reconcile(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("could not look for lost files", "err", err)
+			}
+			reconciled = time.Now()
 		}
 		select {
 		case <-ctx.Done():
@@ -495,18 +578,39 @@ func (r *Registry) finishRemovals(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, m := range removals {
 		if err := r.remove(ctx, m); err != nil {
-			return err
+			errs = append(errs, err)
+		}
+		if len(errs) == maxFailures {
+			break
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
+// maxFailures is how many removals may fail before the others wait too: then
+// the storage is away, and each takes its time to find that out.
+const maxFailures = 3
+
+// clearTimeout is how long one attempt to clear a repository from object storage
+// may take. The next goes on where it ended.
+const clearTimeout = 2 * time.Minute
+
+// remove deletes the bytes of a deleted repository.
 func (r *Registry) remove(ctx context.Context, m domain.Removal) error {
+	cut, release := r.transfers.stop(scope{repo: m.RepoID})
+	defer release()
 	defer r.repos.alone(string(m.RepoID))()
-	if err := r.Content.DeleteRepository(ctx, m.NamespaceID, m.RepoID); err != nil {
-		return err
+	err := r.Local.DeleteRepository(ctx, m.NamespaceID, m.RepoID)
+	if r.Remote != nil {
+		within, cancel := context.WithTimeout(ctx, clearTimeout)
+		defer cancel()
+		err = errors.Join(err, r.Remote.DeleteRepository(within, m.NamespaceID, m.RepoID))
+	}
+	if err != nil || cut {
+		return err // see removeBlob
 	}
 	return r.Removals.RemovalDone(ctx, m.RepoID)
 }

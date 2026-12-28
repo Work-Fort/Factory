@@ -32,7 +32,7 @@ func must(t *testing.T, err error) {
 // gates stops a collection before the marking and in the sweep.
 type gates struct {
 	domain.GarbageStore
-	domain.BlobContent
+	domain.LocalContent
 	marking, sweeping chan chan struct{} // nil: don't stop
 	broken            atomic.Bool        // can't delete content
 }
@@ -55,7 +55,7 @@ func (g *gates) Delete(ctx context.Context, key domain.BlobKey) error {
 	if g.broken.Load() {
 		return errors.New("the disk is away")
 	}
-	return g.BlobContent.Delete(ctx, key)
+	return g.LocalContent.Delete(ctx, key)
 }
 
 type bench struct {
@@ -80,12 +80,12 @@ func eachBench(t *testing.T, test func(b *bench)) {
 		disk, err := blobfs.Open(filepath.Join(t.TempDir(), "data"))
 		must(t, err)
 		t.Cleanup(func() { _ = disk.Close() })
-		b := &bench{T: t, db: db, gates: &gates{GarbageStore: db, BlobContent: disk},
+		b := &bench{T: t, db: db, gates: &gates{GarbageStore: db, LocalContent: disk},
 			me: domain.Caller{Principal: domain.Principal{Type: domain.PrincipalUser, Name: "me"}}}
 		now := func() time.Time { return time.Now().Add(time.Duration(b.later.Load())) }
 		auth := NewAuthorizer(db, nil)
 		b.registry = NewRegistry(Stores{Repos: db, Settings: db, Uploads: db, Blobs: db, Manifests: db, Removals: db, Trash: b.gates,
-			Staging: disk, Content: b.gates, Opener: disk}, auth, nil, now)
+			Queue: db, Staging: disk, Local: b.gates}, auth, nil, now)
 		b.control = NewControl(ControlStores{Namespaces: db, Repositories: db, Grants: db, Keys: db, Settings: db, Pins: db, Policies: db, Images: db},
 			auth, b.registry, now, nil)
 		n, err := db.CreateNamespace(ctx, domain.Namespace{Slug: "a"}, domain.Idempotency{})
@@ -393,7 +393,7 @@ func TestContentThatCouldNotBeDeleted(t *testing.T) {
 		left, err := b.db.BlobRemovals(ctx)
 		must(b.T, err)
 		key := b.target.key(sum("two"))
-		if _, err := b.registry.Opener.Open(ctx, key); err == nil || len(left) != 0 {
+		if _, err := b.registry.Local.Open(ctx, key); err == nil || len(left) != 0 {
 			b.Errorf("the bytes are still there: %v", left)
 		}
 	})

@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -40,7 +42,6 @@ type Staging interface {
 	domain.UploadStaging
 	// OpenVerified opens a complete upload whose content has the digest d.
 	OpenVerified(ctx context.Context, u domain.Upload, d domain.Digest) (*os.File, error)
-	DeleteRepository(ctx context.Context, ns domain.NamespaceID, repo domain.ImageRepoID) error
 }
 
 // Store implements the content ports on a bucket.
@@ -51,10 +52,7 @@ type Store struct {
 	signer  *minio.Client
 }
 
-var (
-	_ domain.BlobContent = (*Store)(nil)
-	_ domain.BlobSigner  = (*Store)(nil)
-)
+var _ domain.RemoteContent = (*Store)(nil)
 
 // New returns a Store. It doesn't connect yet.
 func New(cfg Config, staging Staging) (*Store, error) {
@@ -105,13 +103,19 @@ func (s *Store) object(k domain.BlobKey) (string, error) {
 	return dir + d.Algorithm() + "/" + d.Hex(), err
 }
 
-// Commit implements domain.BlobContent.
+// Commit implements domain.BlobContent. If the upload is gone because it was
+// committed before, and the process ended before anyone knew, that is fine.
 func (s *Store) Commit(ctx context.Context, u domain.Upload, key domain.BlobKey) error {
 	name, err := s.object(key)
 	if err != nil {
 		return err
 	}
 	f, err := s.staging.OpenVerified(ctx, u, key.Digest)
+	if errors.Is(err, fs.ErrNotExist) {
+		if info, statErr := s.client.StatObject(ctx, s.cfg.Bucket, name, minio.StatObjectOptions{}); statErr == nil && info.Size == u.Offset {
+			return nil
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -120,6 +124,49 @@ func (s *Store) Commit(ctx context.Context, u domain.Upload, key domain.BlobKey)
 		return fmt.Errorf("store blob: %w", err)
 	}
 	return s.staging.Discard(ctx, u)
+}
+
+// singlePut is the size up to which an object goes in one request.
+const singlePut = 16 << 20
+
+// abortTimeout is how long to try to drop the parts of a cancelled object.
+const abortTimeout = 10 * time.Second
+
+// Put implements domain.RemoteContent.
+func (s *Store) Put(ctx context.Context, key domain.BlobKey, size int64, r io.Reader) error {
+	name, err := s.object(key)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.PutObject(ctx, s.cfg.Bucket, name, r, size, minio.PutObjectOptions{ContentType: "application/octet-stream"})
+	if err != nil && size >= singlePut {
+		// With ctx at its end the client can't clean up after itself.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abortTimeout)
+		defer cancel()
+		if abort := s.client.RemoveIncompleteUpload(ctx, s.cfg.Bucket, name); abort != nil {
+			err = errors.Join(err, fmt.Errorf("drop the parts that were sent: %w", abort))
+		}
+	}
+	return err
+}
+
+// Get implements domain.RemoteContent.
+func (s *Store) Get(ctx context.Context, key domain.BlobKey) (io.ReadCloser, error) {
+	name, err := s.object(key)
+	if err != nil {
+		return nil, err
+	}
+	o, err := s.client.GetObject(ctx, s.cfg.Bucket, name, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := o.Stat(); err != nil { // only this asks for it
+		if minio.ToErrorResponse(err).StatusCode == http.StatusNotFound {
+			err = fmt.Errorf("the object is %w", domain.ErrNotFound)
+		}
+		return nil, errors.Join(err, o.Close())
+	}
+	return o, nil
 }
 
 // Copy implements domain.BlobContent. The object store copies by itself.
@@ -188,7 +235,7 @@ func (s *Store) DeleteRepository(ctx context.Context, ns domain.NamespaceID, rep
 			return err
 		}
 	}
-	return s.staging.DeleteRepository(ctx, ns, repo)
+	return nil
 }
 
 // SignedURL implements domain.BlobSigner.

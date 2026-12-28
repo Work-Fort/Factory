@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -118,7 +119,7 @@ func (r *Registry) readConfig(ctx context.Context, repo domain.ImageRepository, 
 	if b.Size > maxConfig {
 		return &domain.ImageConfig{}
 	}
-	body, err := r.Content.Read(ctx, domain.BlobKey{NamespaceID: repo.NamespaceID, RepoID: repo.ID, Digest: b.Digest}, maxConfig)
+	body, err := r.read(ctx, domain.BlobKey{NamespaceID: repo.NamespaceID, RepoID: repo.ID, Digest: b.Digest}, maxConfig)
 	if err != nil {
 		slog.Warn("could not read an image config", "image_repo_id", repo.ID, "digest", b.Digest, "err", err)
 		return nil
@@ -367,14 +368,15 @@ func (r *Registry) collectAll(ctx context.Context, sweep bool) (out Collection, 
 		return out, err
 	}
 	start := time.Now()
-	reopen, err := r.barrier.close(ctx)
+	open, err := r.barrier.close(ctx)
 	if err != nil {
 		return out, err
 	}
-	defer func() {
-		reopen()
+	reopen := sync.OnceFunc(func() {
+		open()
 		out.Paused = time.Since(start)
-	}()
+	})
+	defer reopen()
 	if out.Found, err = r.Trash.Garbage(ctx, r.now().Add(-set.GCGrace), sweep); err != nil || !sweep {
 		return out, err
 	}
@@ -385,9 +387,21 @@ func (r *Registry) collectAll(ctx context.Context, sweep bool) (out Collection, 
 	if err != nil {
 		return out, err
 	}
+	if r.Remote != nil {
+		// Object storage may be slow or away, and nothing else has to wait for it:
+		// each removal checks again that its blob wasn't pushed meanwhile.
+		reopen()
+	}
+	failures := 0
 	for _, b := range removals {
-		if err := r.removeBlob(ctx, b.BlobKey); err != nil {
+		removed, err := r.removeBlob(ctx, b.BlobKey)
+		if err != nil {
 			slog.Warn("the content of a collected blob is still there", "image_repo_id", b.RepoID, "digest", b.Digest, "err", err)
+			if failures++; failures == maxFailures && r.Remote != nil {
+				break
+			}
+		}
+		if !removed || err != nil {
 			continue
 		}
 		out.Deleted.Blobs++
@@ -396,29 +410,53 @@ func (r *Registry) collectAll(ctx context.Context, sweep bool) (out Collection, 
 	return out, nil
 }
 
-func (r *Registry) removeBlob(ctx context.Context, key domain.BlobKey) error {
+// removeTimeout is how long object storage may take to delete a blob. Pushes to
+// the repository wait meanwhile.
+const removeTimeout = 15 * time.Second
+
+// removeBlob deletes the bytes of a blob that is to be removed, everywhere. It
+// reports false if it no longer is.
+func (r *Registry) removeBlob(ctx context.Context, key domain.BlobKey) (bool, error) {
+	// Before the lock, which a transfer may need to end.
+	cut, release := r.transfers.stop(scope{key.RepoID, key.Digest})
+	defer release()
 	defer r.repos.alone(string(key.RepoID))()
 	// Read with the lock: it may have been pushed again since it was listed.
 	pending, err := r.Trash.BlobRemovalPending(ctx, key)
 	if err != nil || !pending {
-		return err
+		return false, err
 	}
-	if err := r.Content.Delete(ctx, key); err != nil {
-		return err
+	err = r.Local.Delete(ctx, key)
+	if r.Remote != nil {
+		within, cancel := context.WithTimeout(ctx, removeTimeout)
+		defer cancel()
+		err = errors.Join(err, r.Remote.Delete(within, key))
 	}
-	return r.Trash.BlobRemovalDone(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	if cut {
+		// Object storage may have all of an upload that was cut off, and still be
+		// working on it. So Tidy deletes the blob once more.
+		return true, nil
+	}
+	return true, r.Trash.BlobRemovalDone(ctx, key)
 }
 
-// finishBlobRemovals deletes the bytes that a collection left behind.
+// finishBlobRemovals deletes the bytes that were left behind.
 func (r *Registry) finishBlobRemovals(ctx context.Context) error {
 	removals, err := r.Trash.BlobRemovals(ctx)
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, b := range removals {
-		if err := r.removeBlob(ctx, b.BlobKey); err != nil {
-			return err
+		if _, err := r.removeBlob(ctx, b.BlobKey); err != nil {
+			errs = append(errs, err)
+		}
+		if len(errs) == maxFailures {
+			break
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

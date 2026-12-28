@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -529,6 +530,9 @@ type objectStore struct {
 	mu      sync.Mutex
 	objects map[string][]byte
 	leaked  []string
+	// before is asked about each request, if set. It answers with a status to
+	// refuse it, or 0. It may block.
+	before atomic.Pointer[func(*http.Request) int]
 }
 
 func newObjectStore(t *testing.T) *objectStore {
@@ -539,6 +543,12 @@ func newObjectStore(t *testing.T) *objectStore {
 }
 
 func (s *objectStore) serve(w http.ResponseWriter, r *http.Request) {
+	if before := s.before.Load(); before != nil {
+		if status := (*before)(r); status != 0 {
+			w.WriteHeader(status)
+			return
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer") || r.Header.Get("Authorization") != "" && r.URL.Query().Has("X-Amz-Signature") {
