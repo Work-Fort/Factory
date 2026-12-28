@@ -479,8 +479,9 @@ func (s *Store) Garbage(ctx context.Context, before time.Time, sweep bool) (out 
 		var steps []string
 		if sweep {
 			steps = []string{
-				`INSERT INTO blob_removals (repo_id, digest, namespace_id, size)
-					SELECT d.repo_id, d.digest, r.namespace_id, d.size FROM gc_dead_blobs d JOIN repositories r ON r.id = d.repo_id
+				`INSERT INTO blob_removals (repo_id, digest, namespace_id, size, remote_object, plain_object)
+					SELECT d.repo_id, d.digest, r.namespace_id, d.size, b.remote_object, b.plain_object FROM gc_dead_blobs d
+					JOIN repositories r ON r.id = d.repo_id JOIN blobs b ON b.repo_id = d.repo_id AND b.digest = d.digest
 					WHERE 1 = 1 ON CONFLICT DO NOTHING`,
 				`UPDATE repositories SET used_bytes = used_bytes
 					- (SELECT CAST(COALESCE(SUM(d.size), 0) AS BIGINT) FROM gc_dead d WHERE d.repo_id = repositories.id)
@@ -514,12 +515,14 @@ func (s *Store) BlobRemovalPending(ctx context.Context, key domain.BlobKey) (boo
 
 // BlobRemovalDone implements domain.GarbageStore.
 func (s *Store) BlobRemovalDone(ctx context.Context, key domain.BlobKey) error {
-	return s.tx(ctx, func(q querier) error { return q.keepBlob(ctx, key.RepoID, key.Digest) })
-}
-
-// keepBlob takes a blob off the list of those to remove.
-func (q querier) keepBlob(ctx context.Context, repo domain.ImageRepoID, d domain.Digest) error {
-	return q.exec(ctx, `DELETE FROM blob_removals WHERE repo_id = ? AND digest = ?`, repo, d)
+	return s.tx(ctx, func(q querier) error {
+		if err := q.exec(ctx, `DELETE FROM remote_object_removals WHERE repo_id = ? AND digest = ?
+			AND EXISTS (SELECT 1 FROM blob_removals b WHERE b.repo_id = remote_object_removals.repo_id AND b.digest = remote_object_removals.digest)`,
+			key.RepoID, key.Digest); err != nil {
+			return err
+		}
+		return q.exec(ctx, `DELETE FROM blob_removals WHERE repo_id = ? AND digest = ?`, key.RepoID, key.Digest)
+	})
 }
 
 // encodeConfig and decodeConfig keep what is known of an image's config; ”

@@ -249,7 +249,7 @@ func TestUpgrade(t *testing.T) {
 		if set, err := s.Settings(ctx); err != nil || set.StorageMode != "" {
 			t.Fatalf("a mode was chosen: %+v, %v", set, err)
 		}
-		if b, err := s.Blob(ctx, "img_1", child); err != nil || b.RemoteSynced || b.Generation != 0 {
+		if b, err := s.Blob(ctx, "img_1", child); err != nil || b.RemoteSynced() || b.Generation != 0 {
 			t.Fatalf("blob: %+v, %v", b, err)
 		}
 		grants, err := s.Grants(ctx)

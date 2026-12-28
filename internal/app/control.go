@@ -553,6 +553,16 @@ func (c *Control) ChangeSettings(ctx context.Context, by domain.Caller, change f
 	if next.StorageMode != domain.StorageLocal && c.registry.Remote == nil {
 		return now, domain.Invalid("storage_mode", "%q needs object storage, which --s3-endpoint configures", next.StorageMode)
 	}
+	if next.EncryptRemoteBlobs {
+		switch {
+		case now.EncryptRemoteBlobs && next.StorageMode == domain.StorageS3:
+			return now, fmt.Errorf("the local storage is %w: clients can't download from object storage while encrypt_remote_blobs is on", domain.ErrInUse)
+		case next.StorageMode != domain.StorageDual:
+			return now, domain.Invalid("encrypt_remote_blobs", "it needs the storage_mode %q", domain.StorageDual)
+		case c.registry.Cipher == nil:
+			return now, domain.Invalid("encrypt_remote_blobs", "it needs a key ring, which --s3-encryption-key-file configures")
+		}
+	}
 	if now.StorageMode != next.StorageMode {
 		reopen, err := c.registry.barrier.close(ctx)
 		if err != nil {
@@ -566,4 +576,57 @@ func (c *Control) ChangeSettings(ctx context.Context, by domain.Caller, change f
 	c.registry.transfers.nudge()
 	changed(by, "settings changed", "settings", next)
 	return next, nil
+}
+
+// StorageReport is how blobs are stored, and how they should be.
+type StorageReport struct {
+	StorageStatus
+	Mode      domain.StorageMode
+	Encrypt   bool
+	KeyRing   bool   // whether there is one
+	ActiveKey string // its ID
+}
+
+// StorageStatus says how blobs are really stored, whatever the settings ask for.
+func (c *Control) StorageStatus(ctx context.Context, by domain.Caller) (StorageReport, error) {
+	set, err := c.Settings(ctx, by)
+	if err != nil {
+		return StorageReport{}, err
+	}
+	out := StorageReport{Mode: set.StorageMode, Encrypt: set.EncryptRemoteBlobs}
+	if cipher := c.registry.Cipher; cipher != nil {
+		out.KeyRing, out.ActiveKey = true, cipher.ActiveKeyID()
+	}
+	out.StorageStatus, err = c.registry.StorageStatus(ctx)
+	return out, err
+}
+
+// DecryptStorage has every encrypted copy in object storage replaced by a plain
+// one, and says how many are. Each stays until its replacement is checked.
+func (c *Control) DecryptStorage(ctx context.Context, by domain.Caller, confirm bool) (domain.Amount, error) {
+	if err := c.serviceAdmin(ctx, by); err != nil {
+		return domain.Amount{}, err
+	}
+	if !confirm {
+		return domain.Amount{}, domain.Invalid("confirm", "it must be true: this stores the backup in plain")
+	}
+	out, err := c.registry.Queue.QueueDecryption(ctx)
+	if err == nil {
+		c.registry.transfers.nudge()
+		changed(by, "the backup is being decrypted", "blobs", out.Blobs, "bytes", out.Bytes)
+	}
+	return out, err
+}
+
+// RestoreStorage has blobs that are missing on the disk fetched from object
+// storage, and says how many are.
+func (c *Control) RestoreStorage(ctx context.Context, by domain.Caller) (domain.Amount, error) {
+	if err := c.serviceAdmin(ctx, by); err != nil {
+		return domain.Amount{}, err
+	}
+	out, err := c.registry.Restore(ctx)
+	if err == nil {
+		changed(by, "missing blobs are being fetched", "blobs", out.Blobs, "bytes", out.Bytes)
+	}
+	return out, err
 }

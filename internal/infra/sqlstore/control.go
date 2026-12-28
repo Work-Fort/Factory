@@ -217,8 +217,10 @@ func (s *Store) DeleteRepository(ctx context.Context, id domain.ImageRepoID) err
 			return err
 		}
 		// Their bytes go with the whole repository.
-		if err := q.exec(ctx, `DELETE FROM blob_removals WHERE repo_id = ?`, id); err != nil {
-			return err
+		for _, table := range []string{"blob_removals", "remote_object_removals"} {
+			if err := q.exec(ctx, `DELETE FROM `+table+` WHERE repo_id = ?`, id); err != nil {
+				return err
+			}
 		}
 		if err := q.exec(ctx, `INSERT INTO removals (repo_id, namespace_id) SELECT id, namespace_id FROM repositories WHERE id = ?`, id); err != nil {
 			return err
@@ -458,6 +460,6 @@ func (s *Store) SaveSettings(ctx context.Context, v domain.Settings) error {
 			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, "settings", string(body)); err != nil {
 			return err
 		}
-		return q.enterMode(ctx, v.StorageMode)
+		return q.applyStorage(ctx, v)
 	})
 }

@@ -42,6 +42,8 @@ type S3 struct {
 	AccessKeyID    string
 	SecretKeyFile  string
 	PathStyle      bool
+	// EncryptionKeyFile holds the key ring for blobs in object storage.
+	EncryptionKeyFile string
 }
 
 // MTLS configures the client-certificate listener. It is off when Addr is "".
@@ -103,6 +105,7 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.String("s3-prefix", "", "prefix of the names of all objects")
 	flags.String("s3-access-key-id", "", "ID of the storage's access key")
 	flags.String("s3-secret-key-file", "", "file with the secret of --s3-access-key-id")
+	flags.String("s3-encryption-key-file", "", "key ring to encrypt blobs in object storage with: lines of <key ID>:<base64 of 32 bytes>, the active key first")
 	flags.Bool("s3-path-style", false, "address the bucket in the path, not the host name")
 	flags.String("log-level", "info", "debug, info, warn or error")
 	flags.String("mtls-addr", "", "host:port of the client-certificate listener; empty turns it off")
@@ -167,6 +170,8 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 			AccessKeyID:    v.GetString("s3-access-key-id"),
 			SecretKeyFile:  v.GetString("s3-secret-key-file"),
 			PathStyle:      v.GetBool("s3-path-style"),
+
+			EncryptionKeyFile: v.GetString("s3-encryption-key-file"),
 		},
 		MTLS: MTLS{
 			Addr:         v.GetString("mtls-addr"),
@@ -271,7 +276,7 @@ func (c *Config) validate() error {
 
 func (s S3) validate() error {
 	if s.Endpoint == "" {
-		if s.PublicEndpoint != "" || s.Bucket != "" || s.Prefix != "" || s.AccessKeyID != "" || s.SecretKeyFile != "" {
+		if s.PublicEndpoint != "" || s.Bucket != "" || s.Prefix != "" || s.AccessKeyID != "" || s.SecretKeyFile != "" || s.EncryptionKeyFile != "" {
 			return errors.New("the s3 settings need s3-endpoint")
 		}
 		return nil

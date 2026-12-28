@@ -481,7 +481,11 @@ func (r *Registry) removeBlob(ctx context.Context, key domain.BlobKey) (bool, er
 	if r.Remote != nil {
 		within, cancel := context.WithTimeout(ctx, removeTimeout)
 		defer cancel()
-		err = errors.Join(err, r.Remote.Delete(within, key))
+		objects, listErr := r.Trash.RemovedObjects(ctx, key)
+		err = errors.Join(err, listErr)
+		for _, object := range append(objects, "") {
+			err = errors.Join(err, r.Remote.Delete(within, domain.RemoteKey{BlobKey: key, Object: object}))
+		}
 	}
 	if err != nil {
 		return false, err
@@ -492,6 +496,50 @@ func (r *Registry) removeBlob(ctx context.Context, key domain.BlobKey) (bool, er
 		return true, nil
 	}
 	return true, r.Trash.BlobRemovalDone(ctx, key)
+}
+
+// retireObject deletes an object that another took the place of. The caller has
+// made sure that it is not being written.
+func (r *Registry) retireObject(ctx context.Context, m domain.ObjectRemoval) error {
+	if m.Object == "" {
+		// Pushes in the s3 mode write to the plain path; no other object is used twice.
+		defer r.repos.alone(string(m.RepoID))()
+	}
+	pending, err := r.Trash.ObjectRemovalPending(ctx, m.RemoteKey)
+	if err != nil || !pending {
+		return err
+	}
+	within, cancel := context.WithTimeout(ctx, removeTimeout)
+	defer cancel()
+	if err := r.Remote.Delete(within, m.RemoteKey); err != nil {
+		return errors.Join(err, r.Trash.ObjectRemovalFailed(ctx, m.RemoteKey, err.Error()))
+	}
+	return r.Trash.ObjectRemovalDone(ctx, m.RemoteKey)
+}
+
+// finishObjectRemovals deletes the objects that were left behind.
+func (r *Registry) finishObjectRemovals(ctx context.Context) error {
+	if r.Remote == nil {
+		return nil
+	}
+	removals, err := r.Trash.ObjectRemovals(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, m := range removals {
+		// One that is being written is listed too, until it is recorded as done.
+		if r.transfers.replicating(m.BlobKey) {
+			continue
+		}
+		if err := r.retireObject(ctx, m); err != nil {
+			errs = append(errs, err)
+		}
+		if len(errs) == maxFailures {
+			break
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // finishBlobRemovals deletes the bytes that were left behind.

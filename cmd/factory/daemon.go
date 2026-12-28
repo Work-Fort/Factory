@@ -19,6 +19,7 @@ import (
 	"github.com/Work-Fort/Factory/internal/app"
 	"github.com/Work-Fort/Factory/internal/config"
 	"github.com/Work-Fort/Factory/internal/domain"
+	"github.com/Work-Fort/Factory/internal/infra/blobcrypto"
 	"github.com/Work-Fort/Factory/internal/infra/blobfs"
 	"github.com/Work-Fort/Factory/internal/infra/blobs3"
 	"github.com/Work-Fort/Factory/internal/infra/hive"
@@ -102,6 +103,13 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 			return err
 		}
 		stores.Remote = objects
+	}
+	if cfg.S3.EncryptionKeyFile != "" {
+		ring, err := blobcrypto.LoadRing(cfg.S3.EncryptionKeyFile)
+		if err != nil {
+			return fmt.Errorf("s3-encryption-key-file: %w", err)
+		}
+		stores.Cipher = blobcrypto.New(store.FactoryID(), ring)
 	}
 
 	auth := app.NewAuthorizer(store, projects)

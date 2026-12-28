@@ -183,6 +183,8 @@ func (l *listener) refuse(w http.ResponseWriter, r *http.Request, err error, sco
 		code = codeDenied
 	case errors.Is(err, domain.ErrCollecting):
 		w.Header().Set("Retry-After", "1")
+	case errors.Is(err, domain.ErrHydrating):
+		w.Header().Set("Retry-After", "2")
 	case errors.Is(err, domain.ErrBusy):
 		code = codeTooMany
 		w.Header().Set("Retry-After", "1")

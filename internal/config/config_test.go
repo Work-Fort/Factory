@@ -38,8 +38,11 @@ func TestRefusesHalfSettings(t *testing.T) {
 	if _, err := load(t, strings.Fields(s3)...); err != nil {
 		t.Errorf("complete s3 settings: %v", err)
 	}
+	if c, err := load(t, strings.Fields(s3+" --s3-encryption-key-file=k")...); err != nil || c.S3.EncryptionKeyFile != "k" {
+		t.Errorf("with a key ring: %v", err)
+	}
 	for _, args := range []string{
-		"--tls-cert=x", "--mtls-addr=:1", "--s3-bucket=b", "--s3-endpoint=https://s3.example", strings.Replace(s3, "https", "http", 1),
+		"--tls-cert=x", "--mtls-addr=:1", "--s3-bucket=b", "--s3-encryption-key-file=k", "--s3-endpoint=https://s3.example", strings.Replace(s3, "https", "http", 1),
 		"--public-url=http://registry.example", "--oidc-issuer=https://id.example", "--oidc-issuer=http://id.example --oidc-audiences=a",
 		"--hive-ca-cert=x", "--bootstrap-admin=key:x", "--bootstrap-admin=project:x", "--port=0",
 	} {

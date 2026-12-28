@@ -126,7 +126,8 @@ since a process that is killed can leave some.
 | `replication_stall_age_seconds` | 1800 | when waiting blobs count as stalled, at least 60 |
 
 Changing to `dual` queues all blobs that object storage lacks. Changing to `s3` is
-refused (`409`) while there are any. The mode changes when the pushes under way
+refused (`409`) while there are any, or while object storage has any
+[encrypted](#encrypted-backup). The mode changes when the pushes under way
 have ended, and others wait meanwhile, as during a collection. After leaving `s3`
 or `dual`, keep object storage configured: blobs may only be there.
 
@@ -148,6 +149,87 @@ missing that has no good copy elsewhere. Its log line starts with
   expr: absent(factory_blob_replication_stalled)
   for: 5m
 ```
+
+### Encrypted backup
+
+In the `dual` mode the copies in object storage can be encrypted before they leave,
+so that whoever runs or reads the bucket learns only how many blobs there are, their
+sizes and digests, and the IDs of namespaces, repositories and keys. The disk keeps
+them in plain, and pulls from there are as fast as before.
+
+`--s3-encryption-key-file` (`FACTORY_S3_ENCRYPTION_KEY_FILE`) names a file with the
+keys. It is read at the start, and needs `--s3-endpoint`. Each line is
+`<key ID>:<base64 of 32 random bytes>`; empty lines and those that start with `#`
+don't count. IDs are 1 to 64 letters, digits, `.`, `_` and `-`, and each is used once.
+The first key encrypts, and the others only decrypt.
+
+```sh
+echo "2026-01:$(openssl rand -base64 32)" > keys && chmod 400 keys
+api /settings -X PATCH -d '{"storage_mode": "dual", "encrypt_remote_blobs": true}'
+api /storage/status
+```
+
+**Keep a copy of the key file somewhere else than the backup, and than this machine.
+Without its keys the backup is worth nothing, and nobody can recover it.** Keys are
+never stored in the database, logged or shown by the API.
+
+- **Turning it on** encrypts new pushes, and queues everything that object storage
+  has in plain. A blob that is only there is fetched to the disk first. Each plain
+  object stays until its encrypted copy was read back and checked, and is deleted
+  then.
+- **Pulls** of a blob that is missing on the disk get `503` with `Retry-After`
+  instead of a link, while it is fetched, decrypted and checked. Clients that don't
+  try again by themselves have to be started again.
+- **Turning it off** changes only what is pushed from then on. What is encrypted
+  stays encrypted, also when it is pushed again, and still needs its keys.
+- **To decrypt the backup** turn it off, and then ask for it. Each encrypted object
+  stays until its plain copy was read back and checked. The `s3` mode can be chosen
+  once that is done.
+
+  ```sh
+  api /settings -X PATCH -d '{"encrypt_remote_blobs": false}'
+  api /storage/decrypt -d '{"confirm": true}'
+  ```
+
+- **To change the key** put a new line first, keep the old ones, and restart. Blobs
+  that were encrypted before keep their old key, so that has to stay in the file.
+  Factory doesn't start without a key that a blob needs, also with the encryption
+  turned off.
+
+`GET /api/v1/storage/status` says how blobs are really stored, whatever the settings
+ask for. The backup is encrypted when `plaintext_remote_blobs`, `unsynced_blobs` and
+`pending_plaintext_removals` are all 0. `pending_plaintext_removals` counts plain
+objects that have been replaced, or whose upload failed, and are still to be deleted;
+`failed_plaintext_removals` are those of them where that failed at least once. It is
+tried again every 10 minutes. `durability_incidents` counts since the last start.
+`/metrics` has `factory_blob_remote_encrypted_blobs`,
+`factory_blob_remote_plaintext_blobs` and `factory_blob_plaintext_cleanup_pending`.
+
+What was in plain before may have been read, and may still be around:
+
+- A signed link that was given out before works until it expires, after at most
+  `signed_url_ttl_seconds`, or until its object is deleted. A client that starts a
+  download by such a link after that gets `404`, and has to pull again.
+- With versioning, object lock or a retention policy on the bucket, or a backup of
+  it, deleting an object leaves its old versions there. Delete them yourself, by a
+  lifecycle rule for noncurrent versions for example. Factory doesn't see them.
+
+**To restore after the disk was lost** you need the database, which also has the
+factory ID that the encryption is bound to, the key file and the bucket. Start with
+an empty `--data-dir`. Pulls work at once, by fetching what they need, and this
+fetches the rest:
+
+```sh
+api /storage/hydrate -X POST
+```
+
+It answers with how many blobs are missing (`queued_blobs`, `queued_bytes`). What is
+queued is forgotten at a restart, and a fetch that failed isn't repeated by itself:
+ask again until the answer is 0.
+
+The three `/api/v1/storage` endpoints are for service admins. To go back to a version
+before this one, decrypt the backup first: earlier versions take encrypted copies for
+missing. The format is described in `internal/infra/blobcrypto`.
 
 ## Import images of others
 

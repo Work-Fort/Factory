@@ -108,13 +108,14 @@ type settingsJSON struct {
 	ReplicationConcurrency     int    `json:"replication_concurrency"`
 	HydrationConcurrency       int    `json:"hydration_concurrency"`
 	ReplicationStallAgeSeconds int64  `json:"replication_stall_age_seconds"`
+	EncryptRemoteBlobs         bool   `json:"encrypt_remote_blobs"`
 }
 
 func toSettings(s domain.Settings) settingsJSON {
 	seconds := func(d time.Duration) int64 { return int64(d / time.Second) }
 	return settingsJSON{s.MaxManifestBytes, s.MaxBlobBytes, s.RepositoryQuotaBytes, s.NamespaceQuotaBytes, s.GlobalQuotaBytes,
 		s.MaxConcurrentTransfers, seconds(s.TokenTTL), seconds(s.SignedURLTTL), seconds(s.UploadTTL), seconds(s.GCGrace),
-		string(s.StorageMode), s.ReplicationConcurrency, s.HydrationConcurrency, seconds(s.ReplicationStallAge)}
+		string(s.StorageMode), s.ReplicationConcurrency, s.HydrationConcurrency, seconds(s.ReplicationStallAge), s.EncryptRemoteBlobs}
 }
 
 func (s settingsJSON) settings() (domain.Settings, error) {
@@ -130,7 +131,7 @@ func (s settingsJSON) settings() (domain.Settings, error) {
 		MaxConcurrentTransfers: s.MaxConcurrentTransfers, TokenTTL: d(s.TokenTTLSeconds), SignedURLTTL: d(s.SignedURLTTLSeconds),
 		UploadTTL: d(s.UploadTTLSeconds), GCGrace: d(s.GCGraceSeconds),
 		StorageMode: domain.StorageMode(s.StorageMode), ReplicationConcurrency: s.ReplicationConcurrency,
-		HydrationConcurrency: s.HydrationConcurrency, ReplicationStallAge: d(s.ReplicationStallAgeSeconds)}, nil
+		HydrationConcurrency: s.HydrationConcurrency, ReplicationStallAge: d(s.ReplicationStallAgeSeconds), EncryptRemoteBlobs: s.EncryptRemoteBlobs}, nil
 }
 
 // answer is what a control operation returns: a status, and a body unless nil.
@@ -213,6 +214,7 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 	repoID := func(r *http.Request) domain.ImageRepoID { return domain.ImageRepoID(r.PathValue("id")) }
 	c := l.Control
 	l.retentionRoutes(handle)
+	l.storageRoutes(handle)
 
 	handle("GET /api/v1/instance", func(*http.Request, domain.Caller) (answer, error) {
 		return answer{http.StatusOK, map[string]any{"factory_id": l.FactoryID, "version": l.Version, "registry_service": l.Service}}, nil

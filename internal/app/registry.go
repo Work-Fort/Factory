@@ -22,7 +22,7 @@ import (
 const stepBytes = 8 << 20
 
 // Stores are the ports that Registry works on. Remote is nil without object
-// storage.
+// storage, and Cipher without a key ring.
 type Stores struct {
 	Repos     domain.RepositoryResolver
 	Settings  domain.SettingsReader
@@ -35,6 +35,7 @@ type Stores struct {
 	Staging   domain.UploadStaging
 	Local     domain.LocalContent
 	Remote    domain.RemoteContent
+	Cipher    domain.BlobCipher
 }
 
 // Registry does what /v2/ asks for. One process works on a storage at a time:
@@ -138,7 +139,9 @@ type Download struct {
 	Content io.ReadSeekCloser // nil with a URL
 }
 
-// Download finds a blob's content.
+// Download finds a blob's content. While it is only in object storage, and
+// encrypted there, it fails with ErrHydrating: clients can't use what a link would
+// give them, and the bytes of blobs don't go through here.
 func (r *Registry) Download(ctx context.Context, t Target, d domain.Digest) (Download, error) {
 	set, err := r.Settings.Settings(ctx)
 	if err != nil {
@@ -149,7 +152,10 @@ func (r *Registry) Download(ctx context.Context, t Target, d domain.Digest) (Dow
 	if err != nil || here {
 		return Download{Blob: b, Content: content}, err
 	}
-	url, err := r.Remote.SignedURL(ctx, key, set.SignedURLTTL)
+	if b.Remote.Format != domain.RemotePlain {
+		return Download{Blob: b}, domain.ErrHydrating
+	}
+	url, err := r.Remote.SignedURL(ctx, domain.RemoteKey{BlobKey: key, Object: b.Remote.Object}, set.SignedURLTTL)
 	return Download{Blob: b, URL: url}, err
 }
 
@@ -289,7 +295,7 @@ func (r *Registry) Finish(ctx context.Context, t Target, id string, offset *int6
 
 // home is where the bytes of a push go first. It needs the barrier, which the
 // storage mode changes behind.
-func (r *Registry) home(ctx context.Context) (domain.BlobContent, error) {
+func (r *Registry) home(ctx context.Context) (domain.BlobCommitter, error) {
 	set, err := r.Settings.Settings(ctx)
 	if err != nil {
 		return nil, err
@@ -359,7 +365,7 @@ func (r *Registry) Mount(ctx context.Context, t Target, from string, d domain.Di
 	err = r.copyBlob(ctx, source.key(d), t, b)
 	if errors.Is(err, fs.ErrNotExist) {
 		// The source isn't on the disk, so the client has to upload the blob.
-		if b.RemoteSynced && r.Remote != nil {
+		if b.RemoteSynced() && r.Remote != nil {
 			r.transfers.want(source.key(d), b.Generation)
 		}
 		return false, nil
@@ -368,9 +374,10 @@ func (r *Registry) Mount(ctx context.Context, t Target, from string, d domain.Di
 }
 
 // copyBlob gives t the blob b. An upload stands for it until its bytes are
-// durable: that reserves the quota, and if the process ends Tidy drops it.
+// durable: that reserves the quota, and if the process ends Tidy drops it. Only
+// plain bytes are copied: an encrypted blob is bound to its repository.
 func (r *Registry) copyBlob(ctx context.Context, from domain.BlobKey, t Target, b domain.Blob) error {
-	content, err := r.home(ctx)
+	set, err := r.Settings.Settings(ctx)
 	if err != nil {
 		return err
 	}
@@ -381,7 +388,14 @@ func (r *Registry) copyBlob(ctx context.Context, from domain.BlobKey, t Target, 
 	defer r.uploads.alone(u.ID)()
 	if err = r.Uploads.AdvanceUpload(ctx, u.ID, 0, b.Size); err == nil {
 		u.Offset = b.Size
-		err = content.Copy(ctx, from, t.key(b.Digest))
+		switch {
+		case r.mode(set) != domain.StorageS3:
+			err = r.Local.Copy(ctx, from, t.key(b.Digest))
+		case b.Remote.Format == domain.RemotePlain:
+			err = r.Remote.Copy(ctx, domain.RemoteKey{BlobKey: from, Object: b.Remote.Object}, t.key(b.Digest))
+		default:
+			err = fs.ErrNotExist
+		}
 	}
 	if err == nil {
 		err = r.finish(ctx, u, b.Digest)
@@ -562,7 +576,7 @@ func (r *Registry) Tidy(ctx context.Context) error {
 	for _, u := range stale {
 		r.dropStale(ctx, u)
 	}
-	return errors.Join(r.finishRemovals(ctx), r.finishBlobRemovals(ctx))
+	return errors.Join(r.finishRemovals(ctx), r.finishBlobRemovals(ctx), r.finishObjectRemovals(ctx))
 }
 
 func (r *Registry) dropStale(ctx context.Context, u domain.Upload) {

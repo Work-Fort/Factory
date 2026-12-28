@@ -14,6 +14,7 @@ import (
 func TestReplicationQueue(t *testing.T) {
 	contract(t, func(t *testing.T, s *sqlstore.Store) {
 		ctx := t.Context()
+		plain := domain.RemoteCopy{Format: domain.RemotePlain}
 		r := repo(t, s, "a", "x")
 		key := func(c string) domain.BlobKey {
 			return domain.BlobKey{NamespaceID: r.NamespaceID, RepoID: r.ID, Digest: digest(c)}
@@ -71,9 +72,9 @@ func TestReplicationQueue(t *testing.T) {
 		if got := due(time.Now(), 2)[0]; got.Attempts != 0 || got.Generation != again.Generation || got.Generation <= first.Generation {
 			t.Fatalf("pushed again: %+v", got)
 		}
-		want(t, s.MarkBlobReplicated(ctx, key("a"), first.Generation), domain.ErrFenced)
-		must(t, s.MarkBlobReplicated(ctx, key("a"), again.Generation))
-		if got, _ := s.Blob(ctx, r.ID, digest("a")); !got.RemoteSynced {
+		want(t, s.MarkBlobReplicated(ctx, key("a"), first.Generation, plain), domain.ErrFenced)
+		must(t, s.MarkBlobReplicated(ctx, key("a"), again.Generation, plain))
+		if got, _ := s.Blob(ctx, r.ID, digest("a")); !got.RemoteSynced() {
 			t.Fatalf("blob: %+v", got)
 		}
 
@@ -84,8 +85,8 @@ func TestReplicationQueue(t *testing.T) {
 		if left, err := s.BlobRemovals(ctx); err != nil || len(left) != 1 || left[0].BlobKey != key("b") || left[0].Size != 2 {
 			t.Fatalf("removals: %+v, %v", left, err)
 		}
-		want(t, s.MarkBlobReplicated(ctx, key("b"), b.Generation), domain.ErrFenced)
-		if got := push("b", 2); got.Generation <= b.Generation || got.RemoteSynced {
+		want(t, s.MarkBlobReplicated(ctx, key("b"), b.Generation, plain), domain.ErrFenced)
+		if got := push("b", 2); got.Generation <= b.Generation || got.RemoteSynced() {
 			t.Fatalf("pushed again: %+v after %+v", got, b)
 		}
 		if pending, err := s.BlobRemovalPending(ctx, key("b")); err != nil || pending {
@@ -104,7 +105,7 @@ func TestReplicationQueue(t *testing.T) {
 		set.StorageMode = domain.StorageS3
 		must(t, s.SaveSettings(ctx, set))
 		r = repo(t, s, "b", "y")
-		if got := push("d", 4); !got.RemoteSynced {
+		if got := push("d", 4); !got.RemoteSynced() {
 			t.Fatalf("blob: %+v", got)
 		}
 		due(later, 0)

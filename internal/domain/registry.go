@@ -130,6 +130,7 @@ const (
 // Settings are the runtime settings, kept in the database.
 type Settings struct {
 	StorageMode            StorageMode // "": not chosen yet
+	EncryptRemoteBlobs     bool        // for what is replicated from now on
 	ReplicationConcurrency int
 	HydrationConcurrency   int
 	ReplicationStallAge    time.Duration

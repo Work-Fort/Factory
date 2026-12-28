@@ -29,8 +29,30 @@ type Blob struct {
 	// Generation goes up with every push, also over deletions, so that work on
 	// an earlier push can't be taken for work on this one.
 	Generation int64
-	// RemoteSynced says that object storage has the bytes.
-	RemoteSynced bool
+	Remote     RemoteCopy
+}
+
+// RemoteSynced says that object storage has the blob, in whatever format.
+func (b Blob) RemoteSynced() bool { return b.Remote.Format != RemoteNone }
+
+// RemoteFormat is how object storage has a blob.
+type RemoteFormat string
+
+// The formats.
+const (
+	RemoteNone      RemoteFormat = ""      // not at all
+	RemotePlain     RemoteFormat = "plain" // as it is
+	RemoteEncrypted RemoteFormat = "enc"   // encrypted by a BlobCipher
+)
+
+// RemoteCopy is what object storage has of a blob, whatever the settings ask for
+// now.
+type RemoteCopy struct {
+	Format RemoteFormat
+	KeyID  string // of the key that an encrypted copy needs
+	// Object tells the objects of a blob apart: "" is its plain path, and others
+	// are never used twice.
+	Object string
 }
 
 // Upload is a resumable blob upload. Offset is how much of it has arrived.
