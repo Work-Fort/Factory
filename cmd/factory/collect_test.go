@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-package app_test
+package main
 
 import (
 	"context"
@@ -17,13 +17,6 @@ import (
 	"github.com/Work-Fort/Factory/internal/infra/registryjwt"
 	"github.com/Work-Fort/Factory/internal/infra/sqlstore"
 )
-
-func must(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
 
 // brokenContent can't delete repositories while broken.
 type brokenContent struct {
