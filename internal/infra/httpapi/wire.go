@@ -66,7 +66,7 @@ func stamp(t time.Time) *timestamppb.Timestamp {
 
 func pageOf(r *http.Request) (app.Page, error) {
 	q := r.URL.Query()
-	page := app.Page{Token: q.Get("page_token")}
+	page := app.Page{Token: q.Get("page_token"), Query: q.Get("q")}
 	if size := q.Get("page_size"); size != "" {
 		n, err := strconv.ParseInt(size, 10, 32)
 		if err != nil {

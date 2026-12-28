@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: Apache-2.0
+// What the views share. A list shows one page at a time, and the service
+// searches it, so that its size doesn't matter.
+import type { JSX } from '@solidjs/web';
+import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { APIError, type Page, type PageRequest } from './client';
+import { on } from './events';
+import { createQuery, type Answer } from './query';
+
+export type Color = 'default' | 'error' | 'warning' | 'success' | 'info';
+
+export function Button(props: {
+  onPress: () => void;
+  variant?: 'outline' | 'filled' | 'ghost';
+  size?: 'sm' | 'md';
+  color?: Color;
+  label?: string;
+  disabled?: boolean;
+  autofocus?: boolean;
+  children: JSX.Element;
+}) {
+  return (
+    <void-button
+      variant={props.variant ?? 'outline'}
+      size={props.size ?? 'md'}
+      color={props.color ?? 'default'}
+      aria-label={props.label}
+      autofocus={props.autofocus}
+      prop:disabled={props.disabled ?? false}
+      ref={on('void-click', () => {
+        if (!props.disabled) props.onPress();
+      })}
+    >
+      {props.children}
+    </void-button>
+  );
+}
+
+/** A text field. `onInput` gets what is typed. */
+export function Text(props: {
+  label: string;
+  value: string;
+  onInput: (value: string) => void;
+  helper?: string;
+  error?: string;
+  type?: 'text' | 'number' | 'date';
+  required?: boolean;
+}) {
+  return (
+    <void-field label={props.label} helper={props.helper} error={props.error} required={props.required}>
+      <void-input
+        type={props.type ?? 'text'}
+        autocomplete="off"
+        required={props.required}
+        prop:value={props.value}
+        ref={on<{ value: string }>('void-input', (d) => props.onInput(d.value))}
+      />
+    </void-field>
+  );
+}
+
+export interface Option {
+  value: string;
+  label: string;
+}
+
+export function Choice(props: { label: string; value: string; options: readonly Option[]; onChange: (value: string) => void; helper?: string }) {
+  return (
+    <void-field label={props.label} helper={props.helper}>
+      <void-select>
+        <select onChange={(e: Event) => props.onChange((e.currentTarget as HTMLSelectElement).value)}>
+          <For each={props.options} keyed={(o: Option) => o.value}>
+            {(o) => (
+              <option value={o().value} selected={o().value === props.value}>
+                {o().label}
+              </option>
+            )}
+          </For>
+        </select>
+      </void-select>
+    </void-field>
+  );
+}
+
+/** What went wrong, for people. */
+export function problem(err: unknown): string {
+  if (!(err instanceof APIError)) return err instanceof Error ? err.message : String(err);
+  if (err.status === 0) return `Factory can't be reached (${err.message}).`;
+  if (err.stale) return 'Someone else changed this meanwhile, so nothing was saved. Close this, refresh and try again.';
+  return err.message;
+}
+
+export function Notice(props: { color: Color; title: string; children?: JSX.Element }) {
+  return (
+    <void-alert color={props.color}>
+      <void-alert-title>{props.title}</void-alert-title>
+      <void-alert-description>{props.children}</void-alert-description>
+    </void-alert>
+  );
+}
+
+/** Why a question has no answer, or none that is new. */
+export function Trouble(props: { answer: Answer<unknown>; reload: () => void }) {
+  const error = () => props.answer.error;
+  const title = () => {
+    switch (error()?.status) {
+      case 401:
+        return 'Not signed in';
+      case 403:
+        return 'No permission';
+      case 404:
+        return 'Not found';
+      default:
+        return error()?.unreachable ? "Factory can't be reached" : 'Not possible';
+    }
+  };
+  return (
+    <Show when={error()}>
+      <void-alert color={error()?.unreachable ? 'error' : 'warning'}>
+        <void-alert-title>{title()}</void-alert-title>
+        <void-alert-description>
+          {error()?.message}
+          {props.answer.data !== undefined ? '. This is what it said before, and may have changed since.' : ''}
+        </void-alert-description>
+        <void-alert-actions>
+          <Button size="sm" onPress={props.reload}>
+            Try again
+          </Button>
+        </void-alert-actions>
+      </void-alert>
+    </Show>
+  );
+}
+
+/**
+ * A dialog that does one thing. It stays open with the reason when that fails,
+ * and closes once it is done. Nothing happens when it is cancelled.
+ */
+export function ActionDialog(props: {
+  title: string;
+  action: string;
+  cancel?: string;
+  color?: Color;
+  disabled?: boolean;
+  /** The safe way out has the focus and stands out. */
+  safe?: boolean;
+  run: () => Promise<unknown>;
+  onClose: () => void;
+  children: JSX.Element;
+}) {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal('');
+  let running = false;
+  let gone = false;
+  onCleanup(() => {
+    gone = true;
+  });
+  const submit = async (e: Event) => {
+    e.preventDefault();
+    if (running || props.disabled) return;
+    running = true;
+    setBusy(true);
+    setError('');
+    try {
+      await props.run();
+      if (!gone) props.onClose();
+    } catch (err) {
+      if (!gone) setError(problem(err));
+    } finally {
+      running = false;
+      if (!gone) setBusy(false);
+    }
+  };
+  return (
+    <void-dialog prop:open={true} ref={on('void-close', () => props.onClose())}>
+      <form onSubmit={submit}>
+        <void-dialog-title>{props.title}</void-dialog-title>
+        <void-dialog-body>
+          <void-stack gap="stack">
+            {props.children}
+            <Show when={error()}>
+              <Notice color="error" title="That didn't work">
+                {error()}
+              </Notice>
+            </Show>
+          </void-stack>
+        </void-dialog-body>
+        <void-dialog-actions>
+          <Button variant={props.safe ? 'filled' : 'ghost'} autofocus={props.safe} onPress={() => props.onClose()}>
+            {props.cancel ?? 'Cancel'}
+          </Button>
+          <void-button
+            type="submit"
+            variant={props.safe ? 'outline' : 'filled'}
+            color={props.color ?? 'default'}
+            prop:disabled={busy() || (props.disabled ?? false)}
+          >
+            {busy() ? 'Working…' : props.action}
+          </void-button>
+        </void-dialog-actions>
+      </form>
+    </void-dialog>
+  );
+}
+
+/** Asks before something is deleted. */
+export function DeleteDialog(props: { what: string; action?: string; run: () => Promise<unknown>; onClose: () => void; children: JSX.Element }) {
+  return (
+    <ActionDialog title={`${props.action ?? 'Delete'} ${props.what}?`} action={props.action ?? 'Delete'} color="error" run={props.run} onClose={props.onClose}>
+      <p>{props.children}</p>
+    </ActionDialog>
+  );
+}
+
+export const PAGE_SIZE = 25;
+const TYPING = 250;
+
+/**
+ * A list that the service searches and cuts into pages. It gives only the
+ * token of the next page, so the pages known are those seen and one more.
+ */
+export function createList<T>(of: () => string, ask: (page: PageRequest, signal: AbortSignal) => Promise<Page<T>>, size = PAGE_SIZE) {
+  const start = { of: '', q: '', page: 1, tokens: [''] };
+  const [state, setState] = createSignal(start, { ownedWrite: true });
+  const place = createMemo(() => (state().of === of() ? state() : { ...start, of: of() }));
+  const { answer, reload } = createQuery(
+    () => JSON.stringify([of(), place().q, place().tokens[place().page - 1]]),
+    (key, signal) => {
+      const [, q, token] = JSON.parse(key) as [string, string, string];
+      return ask({ q, token, size }, signal);
+    },
+  );
+  return {
+    answer,
+    reload,
+    query: () => place().q,
+    page: () => place().page,
+    /** How many pages there are at least. */
+    pages: () => Math.max(place().tokens.length, place().page + (answer().data?.next ? 1 : 0)),
+    search: (q: string) => setState({ ...start, of: of(), q }),
+    go(page: number) {
+      const now = place();
+      const next = answer().data?.next;
+      if (page > now.tokens.length && !next) return;
+      const tokens = page > now.tokens.length ? [...now.tokens.slice(0, now.page), next!] : now.tokens;
+      setState({ ...now, tokens, page: Math.min(page, tokens.length) });
+    },
+  };
+}
+
+export type List<T> = ReturnType<typeof createList<T>>;
+
+export function Search(props: { label: string; onSearch: (q: string) => void }) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(timer));
+  return (
+    <void-input
+      type="search"
+      placeholder={props.label}
+      aria-label={props.label}
+      ref={on<{ value: string }>('void-input', (d) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => props.onSearch(d.value.trim()), TYPING);
+      })}
+    />
+  );
+}
+
+/** The table of a list, with its search and pages. */
+export function ListTable<T>(props: {
+  list: List<T>;
+  label: string;
+  search: string;
+  /** Shown when there is nothing, not even without a search. */
+  empty: string;
+  head: JSX.Element;
+  children: (item: T) => JSX.Element;
+}) {
+  const data = () => props.list.answer().data;
+  return (
+    <void-stack>
+      <Search label={props.search} onSearch={props.list.search} />
+      <Trouble answer={props.list.answer()} reload={props.list.reload} />
+      <Show when={!data() && props.list.answer().loading}>
+        <void-skeleton aria-busy="true" />
+        <void-skeleton />
+        <void-skeleton />
+      </Show>
+      <Show when={data()}>
+        <Show
+          when={data()!.items.length > 0}
+          fallback={
+            <void-empty bordered size="sm">
+              <h3>{props.list.query() ? 'Nothing matches' : 'Nothing here'}</h3>
+              <p>{props.list.query() ? `Nothing has “${props.list.query()}” in it.` : props.empty}</p>
+            </void-empty>
+          }
+        >
+          <void-table hoverable stack="" scrollable aria-label={props.label}>
+            <table>
+              <thead>
+                <tr>{props.head}</tr>
+              </thead>
+              <tbody>
+                <For each={data()!.items}>{(item) => props.children(item)}</For>
+              </tbody>
+            </table>
+          </void-table>
+        </Show>
+        <Show when={props.list.pages() > 1}>
+          <void-pagination
+            aria-label={`Pages of ${props.label.toLowerCase()}`}
+            total={props.list.pages()}
+            prop:value={props.list.page()}
+            ref={on<{ value: number }>('void-change', (d) => props.list.go(d.value))}
+          />
+        </Show>
+      </Show>
+    </void-stack>
+  );
+}

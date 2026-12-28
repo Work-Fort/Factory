@@ -9,6 +9,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -35,6 +37,9 @@ type API struct {
 	FactoryID   domain.FactoryID
 	Service     string // the audience of registry tokens
 	Version     string
+	// UI is the built web UI, rooted at its remoteEntry.js. Without that file
+	// the service says that it has none.
+	UI fs.FS
 	// StallTimeout is how long a transfer may stand still; 0 is a minute.
 	StallTimeout time.Duration
 }
@@ -59,7 +64,7 @@ func (a *API) Server(l Listener) *http.Server {
 	s := &listener{a, l}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", s.health)
-	mux.HandleFunc("GET /ui/health", s.manifest)
+	s.uiRoutes(mux)
 	mux.Handle("GET /metrics", a.Metrics.handler())
 	mux.HandleFunc("GET /v2/token", s.token)
 	mux.HandleFunc("POST /v2/token", s.token)
@@ -103,13 +108,18 @@ func (l *listener) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (l *listener) manifest(w http.ResponseWriter, r *http.Request) {
+// manifest answers Pylon. hash names the build of the UI, or is "" without one.
+func (l *listener) manifest(w http.ResponseWriter, r *http.Request, hash string) {
 	code, status := statusHeadless, "ok"
+	var uiHash *string
+	if hash != "" {
+		code, uiHash = http.StatusOK, &hash
+	}
 	if !l.Health.OK(r.Context()) {
 		code, status = http.StatusServiceUnavailable, "unhealthy"
 	}
 	body, err := protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true}.Marshal(&commonv1.ServiceManifest{
-		Name: "factory", Label: "Factory", Route: "/factory", Display: "nav", Version: &l.Version, Status: &status,
+		Name: "factory", Label: "Factory", Route: "/factory", Display: "nav", Version: &l.Version, Status: &status, UiHash: uiHash,
 	})
 	var compact bytes.Buffer // protojson varies its whitespace on purpose
 	if err == nil {
@@ -120,6 +130,10 @@ func (l *listener) manifest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	// Whether there is a UI is told by the status, and here for people. The
+	// contract has no field for it, and its readers skip what they don't know.
+	compact.Truncate(compact.Len() - 1)
+	fmt.Fprintf(&compact, `,"ui":%t}`, hash != "")
 	writeJSON(w, code, json.RawMessage(compact.Bytes()))
 }
 

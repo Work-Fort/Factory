@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Work-Fort/Factory/internal/domain"
@@ -304,12 +305,20 @@ func (s *Store) Image(ctx context.Context, repo domain.ImageRepoID, d domain.Dig
 	return s.reader().image(ctx, repo, m, policy)
 }
 
+// likeEscaper has LIKE take a text as it is.
+var likeEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+
 // Images implements domain.ImageStore.
-func (s *Store) Images(ctx context.Context, repo domain.ImageRepoID, after *domain.ImageCursor, limit int) ([]domain.Image, error) {
+func (s *Store) Images(ctx context.Context, repo domain.ImageRepoID, search string, after *domain.ImageCursor, limit int) ([]domain.Image, error) {
 	where, args := ` WHERE m.repo_id = ?`, []any{repo}
 	if after != nil {
 		ms := after.CreatedAt.UnixMilli()
 		where, args = where+` AND (m.created_at < ? OR (m.created_at = ? AND m.digest > ?))`, append(args, ms, ms, after.Digest)
+	}
+	if search != "" {
+		like := "%" + likeEscaper.Replace(strings.ToLower(search)) + "%"
+		where, args = where+` AND (LOWER(m.digest) LIKE ? ESCAPE '!' OR EXISTS (SELECT 1 FROM tags t
+			WHERE t.repo_id = m.repo_id AND t.digest = m.digest AND LOWER(t.name) LIKE ? ESCAPE '!'))`, append(args, like, like)
 	}
 	q := s.reader()
 	found, err := all(ctx, q, scanManifest, selectManifest+where+` AND (

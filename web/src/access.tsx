@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: Apache-2.0
+import { createSignal, Match, Show, Switch } from 'solid-js';
+import { CAPABILITIES, type APIKey, type Capability, type Client, type Grant, type Namespace, type NewGrant, type Page, type Repository } from './client';
+import { on } from './events';
+import { moment } from './format';
+import { createQuery } from './query';
+import { ActionDialog, Button, Choice, createList, DeleteDialog, ListTable, Search, Text, Trouble } from './ui';
+
+const ABOUT: Record<Capability, string> = {
+  'registry:read': 'Read: pull images',
+  'registry:write': 'Write: push images',
+  'registry:admin': 'Admin: manage it and its grants',
+  'registry:gc': 'GC: collect garbage',
+  'registry:pin': 'Pin: manage the pins below a prefix',
+};
+
+export function Grants(props: { client: Client }) {
+  const list = createList(
+    () => 'grants',
+    (page, signal) => props.client.grants(page, signal),
+  );
+  const [asking, setAsking] = createSignal<{ do: 'create' } | { do: 'rotate' | 'delete'; grant: Grant } | undefined>(undefined);
+  const chosen = () => {
+    const a = asking();
+    return a && a.do !== 'create' ? a.grant : undefined;
+  };
+  const close = () => setAsking(undefined);
+  return (
+    <void-section>
+      <void-section-head>
+        <h2>Grants</h2>
+        <p>A grant gives one capability to a user, a robot's key, a client certificate or a project.</p>
+        <void-actions>
+          <Button variant="filled" size="sm" onPress={() => setAsking({ do: 'create' })}>
+            New grant
+          </Button>
+        </void-actions>
+      </void-section-head>
+      <ListTable
+        list={list}
+        label="Grants"
+        search="Search principals, capabilities, prefixes and IDs"
+        empty="There are no grants that you may change."
+        head={
+          <>
+            <th data-stack="title">Principal</th>
+            <th>Capability</th>
+            <th>Where</th>
+            <th>Pin prefix</th>
+            <th>Granted</th>
+            <th data-stack="actions">Actions</th>
+          </>
+        }
+      >
+        {(g: Grant) => (
+          <tr>
+            <td>{g.principal}</td>
+            <td>
+              <void-badge size="sm" variant="outline" color={g.capability === 'registry:admin' ? 'warning' : 'default'}>
+                {g.capability}
+              </void-badge>
+            </td>
+            <td>
+              <Where client={props.client} grant={g} />
+            </td>
+            <td>{g.pin_prefix ? <span data-void-type="code">{g.pin_prefix}</span> : '—'}</td>
+            <td>
+              <void-row-text>
+                <span>{moment(g.created_at)}</span>
+                <span data-void-type="caption">{g.created_by}</span>
+              </void-row-text>
+            </td>
+            <td>
+              <void-actions>
+                <Show when={g.capability === 'registry:pin'}>
+                  <Button size="sm" variant="ghost" label={`Rotate the grant of ${g.principal}`} onPress={() => setAsking({ do: 'rotate', grant: g })}>
+                    Rotate
+                  </Button>
+                </Show>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  color="error"
+                  label={`Revoke ${g.capability} of ${g.principal}`}
+                  onPress={() => setAsking({ do: 'delete', grant: g })}
+                >
+                  Revoke
+                </Button>
+              </void-actions>
+            </td>
+          </tr>
+        )}
+      </ListTable>
+      <Switch>
+        <Match when={asking()?.do === 'create'}>
+          <GrantDialog client={props.client} saved={list.reload} onClose={close} />
+        </Match>
+        <Match when={asking()?.do === 'rotate'}>
+          <RotateDialog client={props.client} grant={chosen()!} saved={list.reload} onClose={close} />
+        </Match>
+        <Match when={asking()?.do === 'delete'}>
+          <DeleteDialog
+            what={`${chosen()?.capability} of ${chosen()?.principal}`}
+            action="Revoke"
+            run={async () => {
+              await props.client.deleteGrant(chosen()!.grant_id);
+              list.reload();
+            }}
+            onClose={close}
+          >
+            It works at once, also for clients that are signed in.
+          </DeleteDialog>
+        </Match>
+      </Switch>
+    </void-section>
+  );
+}
+
+/** Where a grant applies, by name if that can be found out. */
+function Where(props: { client: Client; grant: Grant }) {
+  const g = props.grant;
+  const id = g.image_repo_id || g.namespace_id;
+  if (!id) return <void-badge size="sm">Whole service</void-badge>;
+  const { answer } = createQuery(
+    () => id,
+    () => (g.image_repo_id ? props.client.repositoryName(id) : props.client.namespaceName(id)),
+  );
+  return (
+    <void-row-text>
+      <span title={id}>{answer().data ?? id}</span>
+      <span data-void-type="caption">{g.image_repo_id ? 'Repository' : 'Namespace'}</span>
+    </void-row-text>
+  );
+}
+
+const FOUND = 20;
+
+/** Finds one thing among any number, by searching for it. */
+function Finder<T>(props: {
+  label: string;
+  of: string;
+  ask: (q: string, signal: AbortSignal) => Promise<Page<T>>;
+  option: (item: T) => { value: string; label: string };
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [q, setQ] = createSignal('');
+  const { answer, reload } = createQuery(
+    () => JSON.stringify([props.of, q()]),
+    (key, signal) => props.ask((JSON.parse(key) as [string, string])[1], signal),
+  );
+  const options = () => {
+    const found = answer().data?.items.map(props.option) ?? [];
+    const first = answer().loading ? 'Searching…' : found.length ? 'Choose…' : 'Nothing matches';
+    // What was chosen isn't among what is found later.
+    const chosen = props.value && !found.some((o) => o.value === props.value) ? [{ value: props.value, label: `Chosen: ${props.value}` }] : [];
+    return [{ value: '', label: first }, ...chosen, ...found];
+  };
+  return (
+    <void-stack gap="tight">
+      <Search label={`Search for a ${props.label.toLowerCase()}`} onSearch={setQ} />
+      <Choice
+        label={props.label}
+        value={props.value}
+        options={options()}
+        onChange={props.onChange}
+        helper={answer().data?.next ? `The first ${FOUND} are listed. Search for others.` : undefined}
+      />
+      <Trouble answer={answer()} reload={reload} />
+    </void-stack>
+  );
+}
+
+function GrantDialog(props: { client: Client; saved: () => void; onClose: () => void }) {
+  const [principal, setPrincipal] = createSignal('');
+  const [capability, setCapability] = createSignal<Capability>('registry:read');
+  const [where, setWhere] = createSignal('repository');
+  const [ns, setNs] = createSignal('');
+  const [repo, setRepo] = createSignal('');
+  const [prefix, setPrefix] = createSignal('');
+  const onService = () => capability() === 'registry:admin' || capability() === 'registry:gc';
+  const places = () => [
+    { value: 'repository', label: 'One repository' },
+    { value: 'namespace', label: 'A namespace, with all its repositories' },
+    ...(onService() ? [{ value: 'service', label: 'The whole service' }] : []),
+  ];
+  const ready = () =>
+    principal().trim() !== '' &&
+    (where() === 'service' || (where() === 'namespace' ? ns() : repo()) !== '') &&
+    (capability() !== 'registry:pin' || prefix().trim() !== '');
+  const run = async () => {
+    const grant: NewGrant = { principal: principal().trim(), capability: capability() };
+    if (where() === 'namespace') grant.namespace_id = ns();
+    if (where() === 'repository') grant.image_repo_id = repo();
+    if (capability() === 'registry:pin') grant.pin_prefix = prefix().trim();
+    await props.client.createGrant(grant);
+    props.saved();
+  };
+  return (
+    <ActionDialog title="New grant" action="Grant" disabled={!ready()} run={run} onClose={props.onClose}>
+      <Text label="Principal" helper="user:<sub>, key:<id>, mtls:<name> or project:<id>." required value={principal()} onInput={setPrincipal} />
+      <Choice
+        label="Capability"
+        value={capability()}
+        options={CAPABILITIES.map((c) => ({ value: c, label: ABOUT[c] }))}
+        onChange={(v) => {
+          setCapability(v as Capability);
+          if (where() === 'service' && v !== 'registry:admin' && v !== 'registry:gc') setWhere('repository');
+        }}
+      />
+      <Show when={capability() === 'registry:pin'}>
+        <PrefixField value={prefix()} onInput={setPrefix} />
+      </Show>
+      <Choice label="Where" value={where()} options={places()} onChange={setWhere} />
+      <Show when={where() !== 'service'}>
+        <Finder
+          label="Namespace"
+          of="namespaces"
+          ask={(q, signal) => props.client.namespaces({ q, token: '', size: FOUND }, signal)}
+          option={(n: Namespace) => ({ value: n.namespace_id, label: n.slug })}
+          value={ns()}
+          onChange={(v) => {
+            setNs(v);
+            setRepo('');
+          }}
+        />
+      </Show>
+      <Show when={where() === 'repository' && ns()}>
+        <Finder
+          label="Repository"
+          of={ns()}
+          ask={(q, signal) => props.client.repositories(ns(), { q, token: '', size: FOUND }, signal)}
+          option={(r: Repository) => ({ value: r.image_repo_id, label: r.name })}
+          value={repo()}
+          onChange={setRepo}
+        />
+      </Show>
+    </ActionDialog>
+  );
+}
+
+function PrefixField(props: { value: string; onInput: (v: string) => void }) {
+  return (
+    <Text
+      label="Pin prefix"
+      helper="Such as berlin. with a dot, underscore or hyphen at its end. No two grants in the same place may overlap."
+      required
+      value={props.value}
+      onInput={props.onInput}
+    />
+  );
+}
+
+/** Gives the pins of a grant to another principal, in one step. */
+function RotateDialog(props: { client: Client; grant: Grant; saved: () => void; onClose: () => void }) {
+  const was = props.grant;
+  const [principal, setPrincipal] = createSignal('');
+  const run = async () => {
+    await props.client.createGrant({
+      principal: principal().trim(),
+      capability: 'registry:pin',
+      ...(was.image_repo_id ? { image_repo_id: was.image_repo_id } : { namespace_id: was.namespace_id }),
+      pin_prefix: was.pin_prefix,
+      replaces_grant_id: was.grant_id,
+    });
+    props.saved();
+  };
+  return (
+    <ActionDialog title={`Rotate the grant for ${was.pin_prefix}`} action="Rotate" disabled={!principal().trim()} run={run} onClose={props.onClose}>
+      <p>
+        The new principal gets all pins below {was.pin_prefix}, and {was.principal} loses them, in the same step.
+      </p>
+      <Text label="New principal" helper="Such as key:<id> of a new API key." required value={principal()} onInput={setPrincipal} />
+    </ActionDialog>
+  );
+}
+
+export function Keys(props: { client: Client }) {
+  const list = createList(
+    () => 'keys',
+    (page, signal) => props.client.keys(page, signal),
+  );
+  const [creating, setCreating] = createSignal(false);
+  const [made, setMade] = createSignal<APIKey | undefined>(undefined);
+  const [revoking, setRevoking] = createSignal<APIKey | undefined>(undefined);
+  return (
+    <void-section>
+      <void-section-head>
+        <h2>API keys</h2>
+        <p>A key is the password for docker login, and signs in to the API.</p>
+        <void-actions>
+          <Button variant="filled" size="sm" onPress={() => setCreating(true)}>
+            New API key
+          </Button>
+        </void-actions>
+      </void-section-head>
+      <Show when={made()} keyed>
+        {(k: APIKey) => (
+          <void-alert color="success">
+            <void-alert-title>{k.name} was made. Copy its key now</void-alert-title>
+            <void-alert-description>
+              <void-stack>
+                <span>It is not shown again. Its principal, for grants, is {k.principal}.</span>
+                <void-code wrap>
+                  <void-code-title>API key</void-code-title>
+                  <void-code-copy>
+                    <button type="button" aria-label="Copy the API key" />
+                  </void-code-copy>
+                  <pre>
+                    <code>{k.key}</code>
+                  </pre>
+                </void-code>
+              </void-stack>
+            </void-alert-description>
+            <void-alert-actions>
+              <Button size="sm" onPress={() => setMade(undefined)}>
+                I have copied it
+              </Button>
+            </void-alert-actions>
+          </void-alert>
+        )}
+      </Show>
+      <ListTable
+        list={list}
+        label="API keys"
+        search="Search names and principals"
+        empty="There are no API keys that you may see."
+        head={
+          <>
+            <th data-stack="title">Name</th>
+            <th>Signs in as</th>
+            <th>Created</th>
+            <th>Expires</th>
+            <th data-stack="actions">Actions</th>
+          </>
+        }
+      >
+        {(k: APIKey) => (
+          <tr>
+            <td>{k.name}</td>
+            <td>
+              <span data-void-type="code">{k.principal}</span>
+            </td>
+            <td>
+              <void-row-text>
+                <span>{moment(k.created_at)}</span>
+                <span data-void-type="caption">{k.created_by}</span>
+              </void-row-text>
+            </td>
+            <td>{k.expires_at ? moment(k.expires_at) : 'Never'}</td>
+            <td>
+              <Button size="sm" variant="ghost" color="error" label={`Revoke ${k.name}`} onPress={() => setRevoking(k)}>
+                Revoke
+              </Button>
+            </td>
+          </tr>
+        )}
+      </ListTable>
+      <Show when={creating()}>
+        <KeyDialog
+          client={props.client}
+          made={(k) => {
+            setMade(k);
+            list.reload();
+          }}
+          onClose={() => setCreating(false)}
+        />
+      </Show>
+      <Show when={revoking()} keyed>
+        {(k: APIKey) => (
+          <DeleteDialog
+            what={k.name}
+            action="Revoke"
+            run={async () => {
+              await props.client.deleteKey(k.key_id);
+              list.reload();
+            }}
+            onClose={() => setRevoking(undefined)}
+          >
+            Whatever signs in with this key stops working. This can't be undone.
+          </DeleteDialog>
+        )}
+      </Show>
+    </void-section>
+  );
+}
+
+function KeyDialog(props: { client: Client; made: (key: APIKey) => void; onClose: () => void }) {
+  const [name, setName] = createSignal('');
+  const [personal, setPersonal] = createSignal(false);
+  const [expires, setExpires] = createSignal('');
+  const run = async () =>
+    // Until the end of that day, where the person is.
+    props.made(await props.client.createKey(name().trim(), personal(), expires() ? new Date(`${expires()}T23:59:59`).toISOString() : undefined));
+  return (
+    <ActionDialog title="New API key" action="Create" disabled={!name().trim()} run={run} onClose={props.onClose}>
+      <Text label="Name" helper="What it is for, such as ci." required value={name()} onInput={setName} />
+      <Text label="Last day" helper="Optional. Without it the key never expires." type="date" value={expires()} onInput={setExpires} />
+      <void-checkbox prop:checked={personal()} ref={on<{ checked: boolean }>('void-change', (d) => setPersonal(d.checked))}>
+        It signs in as me, with all that I may do
+      </void-checkbox>
+      <p>Otherwise it is a robot of its own, which may do nothing until it is granted something.</p>
+    </ActionDialog>
+  );
+}

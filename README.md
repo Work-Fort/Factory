@@ -43,7 +43,9 @@ api /namespaces/$NAMESPACE_ID/repositories -d '{"name": "valkey", "idempotency_k
 The API is `workfort.factory.v1` of [Proto](https://github.com/Work-Fort/Proto),
 as snake_case ProtoJSON. Creates need an `idempotency_key`: the same request
 with the same key gets its original answer. Lists have pages (`page_size`,
-`page_token`). Errors are a `FactoryError`. Grants, keys, settings, quotas and
+`page_token`), and `q` finds what has a text in its name, or in the tags and
+digest of an image. Grants and keys come in pages only if one of these is given.
+Errors are a `FactoryError`. Grants, keys, settings, quotas and
 the `PATCH` and `DELETE` routes are Factory's own and not in that contract.
 
 | Path below `/api/v1` | Methods |
@@ -319,11 +321,24 @@ Deleting the old grant first and then making the new one works too, with a gap.
 granted to one credential that installations share don't isolate them: each can
 then change the pins of all.
 
+## Web UI
+
+[Scope](https://github.com/Work-Fort/Scope) loads the UI from `/ui/remoteEntry.js`
+and shows it at `/factory`: namespaces, repositories, images, pins, tag policies,
+grants, API keys, clean-ups, and the storage with its encrypted backup. It can do
+what the person who is signed in to Scope may do in the API. `/ui/health` answers
+`200` with the UI's hash, or `267` from a binary that was built without the UI.
+
 ## Develop
 
 `mise run ci` runs everything that CI does. `mise install` gets the tools, with
 `crane` for the test of importing an image. Set `FACTORY_TEST_POSTGRES_DSN` to a
 server where the tests may create databases to run them on PostgreSQL too.
+
+The UI is in `web`: SolidJS with the components of `@voidable/ui`, and no CSS of
+its own. `mise run web:build` builds it, and `build:release` embeds that.
+`mise run build:dev` leaves it out. For `pnpm dev` in `web`, set `FACTORY_URL` to a
+running Factory; requests are sent on without signing in, which Scope does otherwise.
 
 The layout is hexagonal: `internal/domain` has the types and ports,
 `internal/app` the rules, `internal/infra` the adapters, and `cmd/factory` wires
