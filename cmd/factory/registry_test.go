@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	factoryv1 "github.com/Work-Fort/Proto/gen/go/workfort/factory/v1"
+
 	"github.com/Work-Fort/Factory/internal/config"
 	"github.com/Work-Fort/Factory/internal/domain"
 )
@@ -725,5 +727,35 @@ func TestListenersAndShutdown(t *testing.T) {
 	f.stop()
 	if code := <-answered; code != 202 {
 		t.Errorf("the upload got %d", code)
+	}
+}
+
+// TestObjectStorageIsCollected reads an image config from the object storage,
+// and deletes there what nothing needs.
+func TestObjectStorageIsCollected(t *testing.T) {
+	t.Parallel()
+	store := newObjectStore(t)
+	cfg, i := configFor(t, filepath.Join(t.TempDir(), "db"))
+	secret := filepath.Join(t.TempDir(), "secret")
+	must(t, os.WriteFile(secret, []byte("s3secret\n"), 0o600))
+	cfg.S3 = config.S3{Endpoint: store.URL, Region: "auto", Bucket: "images", AccessKeyID: "id", SecretKeyFile: secret, PathStyle: true}
+	f := start(t, cfg, i)
+	ns := f.namespace("a", "")
+	x := f.repository(ns, "x")
+	token := f.login(f.robot(ns, "read", "write"), "repository:a/x:pull,push")
+	m := f.image("a/x", token, domain.MediaOCIManifest, "arm64")
+	d := f.pushManifest("a/x", "v1", token, domain.MediaOCIManifest, m)
+	got := &factoryv1.ImageManifest{}
+	if code, e := f.call(f.admin(), "GET", "/repositories/"+x+"/images/"+d, nil, got); code != 200 || got.Platforms[0].Architecture != "arm64" {
+		t.Errorf("image: %d %v %v", code, e, got)
+	}
+	kept := store.names()
+	f.pushBlob("a/x", token, []byte("nobody needs this"))
+	f.age()
+	if out := f.collect(f.collector(), factoryv1.GCMode_GC_MODE_SWEEP); out.DeletedBlobs != 1 || out.DeletedBlobBytes != 17 {
+		t.Errorf("collected %v", out)
+	}
+	if now := store.names(); len(kept) != 2 || !slices.Equal(now, kept) {
+		t.Errorf("objects: %v, not %v", now, kept)
 	}
 }
