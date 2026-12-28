@@ -58,6 +58,17 @@ const button = (name: string, within: Element = el) => {
 };
 const press = (name: string, within?: Element) => send(button(name, within), 'void-click');
 const submit = () => send(dialog()!.querySelector('form')!, 'submit');
+const row = (title: string) => {
+  const found = [...el.querySelectorAll('void-row')].find((r) => r.querySelector('void-row-text > span')?.textContent === title);
+  if (!found) throw new Error(`no row ${title} in ${text()}`);
+  return found;
+};
+const field = (label: string) => {
+  const found = [...el.querySelectorAll('void-field')].find((f) => f.getAttribute('label') === label);
+  if (!found) throw new Error(`no field ${label} in ${text()}`);
+  return found;
+};
+const type = (label: string, value: string) => send(field(label).querySelector('void-input, void-combobox')!, 'void-input', { value });
 const flip = () => el.querySelector('void-switch') as HTMLElement & { checked: boolean; disabled: boolean };
 
 async function open(route: string) {
@@ -65,7 +76,14 @@ async function open(route: string) {
   await settle();
 }
 
+let shown: Element[];
+
 beforeEach(() => {
+  shown = [];
+  // jsdom has no layout, and so nothing to scroll.
+  Element.prototype.scrollIntoView = function () {
+    shown.push(this);
+  };
   vi.useFakeTimers({ now: Date.parse('2026-12-28T12:00:00Z') });
   el = document.body.appendChild(document.createElement('div'));
   now = status();
@@ -131,6 +149,16 @@ describe('the module', () => {
   });
 });
 
+describe('the links', () => {
+  it('has the current one in sight, on load and after going elsewhere', async () => {
+    await open('/storage');
+    expect(shown.map((e) => e.textContent)).toEqual(['Storage and backup']);
+    [...el.querySelectorAll('a')].find((a) => a.textContent === 'Grants')!.click();
+    await settle();
+    expect(shown.map((e) => e.textContent)).toEqual(['Storage and backup', 'Grants']);
+  });
+});
+
 describe('the status', () => {
   it('shows incidents and stalls', async () => {
     now = status({ durability_incidents: 2, stalled: true, pending_blobs: 5, failed_replications: 1 });
@@ -184,6 +212,7 @@ describe('the encryption switch', () => {
     await vi.advanceTimersByTimeAsync(5_100);
     const bar = el.querySelector('void-progress') as HTMLElement & { value: number; max: number };
     expect([bar.value, bar.max]).toEqual([12, 30]);
+    expect(row('Encrypt backups in object storage').contains(bar)).toBe(true);
     expect(text()).toContain('12 of 30 blobs encrypted');
     expect(text()).toContain('2 copies and 0 deletions failed');
   });
@@ -214,7 +243,7 @@ describe('the encryption switch', () => {
     await submit();
     expect(dialogText()).toContain('Converting affects 7 encrypted backups (7 GiB)');
     expect(dialogText()).toContain('lose their encryption at rest');
-    if (how === 'the button') await press('Keep existing backups encrypted');
+    if (how === 'the button') await press('Keep encrypted');
     else await send(dialog()!, 'void-close', { reason: 'escape' });
     expect(dialog()).toBeNull();
     expect(changes()).toEqual([['PATCH', '/settings', { encrypt_remote_blobs: false }]]);
@@ -235,7 +264,7 @@ describe('the encryption switch', () => {
   it('converts later, only with an explicit confirmation', async () => {
     now = status(encrypted);
     await open('/storage');
-    await press('Convert existing backups to plaintext');
+    await press('Convert to plaintext');
     await submit();
     expect(changes()).toEqual([]);
     await send(dialog()!.querySelector('void-checkbox')!, 'void-change', { checked: true });
@@ -243,12 +272,12 @@ describe('the encryption switch', () => {
     expect(changes()).toEqual([['POST', '/storage/decrypt', { confirm: true }]]);
     expect(dialog()).toBeNull();
     expect(text()).toContain('23 of 30 backups are plaintext');
-    expect(el.querySelector('void-progress')).not.toBeNull();
+    expect(row('7 encrypted backups (7 GiB) remain').querySelector('void-progress')).not.toBeNull();
   });
 
   it('fetches missing blobs once confirmed', async () => {
     await open('/storage');
-    await press('Hydrate missing local blobs');
+    await press('Hydrate');
     expect(changes()).toEqual([]);
     await submit();
     expect(changes()).toEqual([['POST', '/storage/hydrate', undefined]]);
@@ -259,7 +288,7 @@ describe('the encryption switch', () => {
 describe('the settings', () => {
   it('sends only what was changed', async () => {
     await open('/storage');
-    const field = [...el.querySelectorAll('void-field')].find((f) => f.getAttribute('label') === 'Uploads at a time')!;
+    const field = row('Uploads at a time');
     await send(field.querySelector('void-input')!, 'void-input', { value: '33' });
     expect(button('Save settings').disabled).toBe(true);
     await send(field.querySelector('void-input')!, 'void-input', { value: '8' });
@@ -305,6 +334,99 @@ describe('a list', () => {
     await settle();
     expect(window.location.pathname).toBe('/forts/home/factory/namespaces/ns_1');
     expect(text()).toContain('New repository');
+  });
+});
+
+describe('a refusal', () => {
+  const refuse = (status: number, error: object) => {
+    answer = ({ method }) => (method === 'POST' ? [status, error] : { namespaces: [] });
+  };
+  const create = async (name: string) => {
+    await open('');
+    await press('New namespace');
+    await type('Name', name);
+    await submit();
+  };
+
+  it.each([
+    ['Team One', 'Use lowercase letters, digits and hyphens.'],
+    ['team-', 'Start and end with a letter or digit.'],
+    ['a'.repeat(64), 'Use up to 63 characters.'],
+  ])('of the name %s is said at the name', async (name, words) => {
+    refuse(400, { code: 'FACTORY_ERROR_CODE_INVALID_ARGUMENT', message: 'invalid slug: it is no path component', field: 'slug' });
+    await create(name);
+    expect(field('Name').getAttribute('error')).toBe(words);
+    expect(dialog()!.querySelector('void-alert')).toBeNull();
+    expect(dialogText()).not.toContain('path component');
+    await type('Name', 'team');
+    expect(field('Name').hasAttribute('error')).toBe(false);
+  });
+
+  it('of a name that is taken is said at the name', async () => {
+    refuse(409, { code: 'FACTORY_ERROR_CODE_ALREADY_EXISTS', message: 'namespace "team" already exists' });
+    await create('team');
+    expect(field('Name').getAttribute('error')).toBe('This name is taken.');
+  });
+
+  it('about no field is said below them', async () => {
+    refuse(403, { code: 'FACTORY_ERROR_CODE_PERMISSION_DENIED', message: 'only a service admin may do this' });
+    await create('team');
+    expect(field('Name').hasAttribute('error')).toBe(false);
+    expect(dialog()!.querySelector('void-alert')!.textContent).toContain('only a service admin may do this');
+  });
+});
+
+describe('a grant', () => {
+  const key = 'key:key_f02f7cb8-1111-4222-8333-444455556666';
+  const lists = (path: string) => {
+    if (path.startsWith('/grants')) {
+      return {
+        grants: [key, 'key:key_00000000-1111-4222-8333-444455556666', 'user:kim'].map((principal, i) => ({
+          grant_id: `gr_${i}`,
+          principal,
+          capability: 'registry:gc',
+          created_by: 'user:admin',
+          created_at: '2026-12-01T00:00:00Z',
+        })),
+      };
+    }
+    if (path.startsWith('/api-keys')) return { api_keys: path.includes('f02f7cb8') ? [{ key_id: 'k', name: 'robot', principal: key }] : [] };
+    if (path.startsWith('/namespaces?')) return { namespaces: [{ namespace_id: 'ns_1', slug: 'team' }] };
+    if (path.startsWith('/namespaces/ns_1/repositories')) return { repositories: [{ image_repo_id: 'img_1', name: 'api' }] };
+    return {};
+  };
+
+  it('names the key it is for, and shortens the ID', async () => {
+    answer = ({ path }) => lists(path);
+    await open('/grants');
+    const cells = [...el.querySelectorAll('tbody tr')].map((r) => [...r.querySelector('td')!.querySelectorAll('span')].map((s) => s.textContent));
+    expect(cells).toEqual([['robot', 'key:key_f02f7cb8…'], ['key:key_00000000…'], ['user:kim']]);
+    expect(el.querySelector('tbody [title]')!.getAttribute('title')).toBe(key);
+  });
+
+  it('is made for a repository that was searched for', async () => {
+    answer = ({ path }) => lists(path);
+    await open('/grants');
+    await press('New grant');
+    await type('Principal', 'user:kim');
+    const box = (label: string) => field(label).querySelector('void-combobox') as HTMLElement & { disabled: boolean; loading: boolean };
+    const pick = async (label: string, q: string, value: string, name: string) => {
+      const before = calls.length;
+      await type(label, q);
+      expect(box(label).loading).toBe(true);
+      expect(calls.length).toBe(before); // more may be typed
+      await vi.advanceTimersByTimeAsync(300);
+      expect(calls.at(-1)!.path).toContain(`q=${q}`);
+      expect(box(label).loading).toBe(false);
+      expect([...box(label).querySelectorAll('void-option')].map((o) => [o.getAttribute('value'), o.textContent])).toEqual([[value, name]]);
+      await send(box(label), 'void-change', { value });
+    };
+    expect(box('Repository').disabled).toBe(true);
+    await pick('Namespace', 'te', 'ns_1', 'team');
+    expect(box('Repository').disabled).toBe(false);
+    await pick('Repository', 'ap', 'img_1', 'api');
+    await submit();
+    expect(changes()).toEqual([['POST', '/grants', { principal: 'user:kim', capability: 'registry:read', image_repo_id: 'img_1' }]]);
   });
 });
 

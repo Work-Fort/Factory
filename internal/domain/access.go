@@ -3,7 +3,6 @@
 package domain
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -46,7 +45,7 @@ func ParsePrincipal(s string) (Principal, error) {
 	}
 	// Spaces around a name are refused, not dropped: that would make it another's.
 	if p.Name == "" || p.Name != strings.TrimSpace(p.Name) || len(p.Name) > 255 {
-		return Principal{}, fmt.Errorf("%w principal %q: want user:<sub>, mtls:<name>, key:<id> or project:<id>", ErrInvalid, s)
+		return Principal{}, Invalid("principal", "%q is not user:<sub>, mtls:<name>, key:<id> or project:<id>", s)
 	}
 	return p, nil
 }

@@ -1,13 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
+import { FactoryErrorCode } from '@workfort/proto';
 import { createSignal, Match, Show, Switch, useContext } from 'solid-js';
 import type { Client, Namespace, Repository } from './client';
 import { bytes, editBytes, moment, parseBytes, UNKNOWN } from './format';
 import { Link, NavContext } from './nav';
 import { createQuery } from './query';
-import { ActionDialog, Button, createList, DeleteDialog, ListTable, Text, Trouble } from './ui';
+import { ActionDialog, Button, createList, createRefusals, DeleteDialog, ListTable, Text, Trouble } from './ui';
 
 const QUOTA_HELP = 'Such as 500 MiB or 10 GiB. 0 uses the default of the service.';
 const quotaError = (text: string) => (parseBytes(text) === undefined ? 'Enter a size, such as 10 GiB.' : undefined);
+
+/** Where the name of a namespace or repository is wrong, which the service calls by two names. */
+type NameField = 'slug' | 'name';
+
+/** What is wrong with a name that the service refused. */
+function nameWords(field: NameField, name: string): string {
+  const [most, allowed, ends] =
+    field === 'slug'
+      ? [63, /^[a-z0-9-]*$/, 'Start and end with a letter or digit.']
+      : [191, /^[a-z0-9/-]*$/, 'Start and end each part with a letter or digit.'];
+  if (name.length > most) return `Use up to ${most} characters.`;
+  if (allowed.test(name)) return ends;
+  return field === 'slug' ? 'Use lowercase letters, digits and hyphens.' : 'Use lowercase letters, digits and hyphens, with / between parts.';
+}
+
+const nameRefusals = (field: NameField, name: () => string) =>
+  createRefusals(
+    {
+      [field]: () => nameWords(field, name().trim()),
+      project_id: 'This is no project ID.',
+      quota_bytes: 'Enter a size, such as 10 GiB.',
+    },
+    { [FactoryErrorCode.ALREADY_EXISTS]: { field, words: 'This name is taken.' } },
+  );
 
 function used(of: { used_bytes?: number; quota_bytes?: number }): string {
   if (of.used_bytes === undefined) return UNKNOWN;
@@ -58,7 +83,7 @@ export function Namespaces(props: { client: Client }) {
       <Show when={creating()}>
         <CreateDialog
           title="New namespace"
-          label="Name"
+          field="slug"
           helper="Lowercase letters, digits and hyphens. It is the first part of an image's address."
           project
           create={(name, quota, key, project) => props.client.createNamespace(name, project, quota, key)}
@@ -72,7 +97,7 @@ export function Namespaces(props: { client: Client }) {
 
 function CreateDialog(props: {
   title: string;
-  label: string;
+  field: NameField;
   helper: string;
   project?: boolean;
   create: (name: string, quota: number, key: string, project: string) => Promise<unknown>;
@@ -82,6 +107,7 @@ function CreateDialog(props: {
   const [name, setName] = createSignal('');
   const [project, setProject] = createSignal('');
   const [quota, setQuota] = createSignal('0');
+  const refusals = nameRefusals(props.field, name);
   // Trying the same again after a lost answer makes nothing twice.
   let key = crypto.randomUUID();
   let asked = '';
@@ -93,23 +119,32 @@ function CreateDialog(props: {
     props.created();
   };
   return (
-    <ActionDialog title={props.title} action="Create" disabled={!name().trim() || !!quotaError(quota())} run={run} onClose={props.onClose}>
-      <Text label={props.label} helper={props.helper} required value={name()} onInput={setName} />
+    <ActionDialog title={props.title} action="Create" disabled={!name().trim() || !!quotaError(quota())} refusals={refusals} run={run} onClose={props.onClose}>
+      <Text
+        label="Name"
+        helper={props.helper}
+        error={refusals.at(props.field)}
+        required
+        value={name()}
+        onInput={refusals.edit(props.field, setName)}
+      />
       <Show when={props.project}>
         <Text
           label="Project ID"
           helper="Optional. Lets members of this Hive project be granted access as a group. It can't be changed later."
+          error={refusals.at('project_id')}
           value={project()}
-          onInput={setProject}
+          onInput={refusals.edit('project_id', setProject)}
         />
       </Show>
-      <Text label="Quota" helper={QUOTA_HELP} error={quotaError(quota())} value={quota()} onInput={setQuota} />
+      <Text label="Quota" helper={QUOTA_HELP} error={quotaError(quota()) ?? refusals.at('quota_bytes')} value={quota()} onInput={refusals.edit('quota_bytes', setQuota)} />
     </ActionDialog>
   );
 }
 
 function EditDialog(props: {
   title: string;
+  field: NameField;
   warning: string;
   name: string;
   quota: number | undefined;
@@ -120,6 +155,7 @@ function EditDialog(props: {
   const before = { name: props.name, quota: props.quota };
   const [name, setName] = createSignal(before.name);
   const [quota, setQuota] = createSignal(editBytes(before.quota ?? 0));
+  const refusals = nameRefusals(props.field, name);
   const newName = () => (name().trim() === before.name ? undefined : name().trim());
   const newQuota = () => (parseBytes(quota()) === (before.quota ?? 0) ? undefined : parseBytes(quota()));
   const run = async () => {
@@ -131,11 +167,19 @@ function EditDialog(props: {
       title={props.title}
       action="Save"
       disabled={!name().trim() || !!quotaError(quota()) || (newName() === undefined && newQuota() === undefined)}
+      refusals={refusals}
       run={run}
       onClose={props.onClose}
     >
-      <Text label="Name" helper={props.warning} required value={name()} onInput={setName} />
-      <Text label="Quota" helper={QUOTA_HELP} error={quotaError(quota())} value={quota()} onInput={setQuota} />
+      <Text
+        label="Name"
+        helper={props.warning}
+        error={refusals.at(props.field)}
+        required
+        value={name()}
+        onInput={refusals.edit(props.field, setName)}
+      />
+      <Text label="Quota" helper={QUOTA_HELP} error={quotaError(quota()) ?? refusals.at('quota_bytes')} value={quota()} onInput={refusals.edit('quota_bytes', setQuota)} />
     </ActionDialog>
   );
 }
@@ -210,7 +254,7 @@ export function NamespaceView(props: { client: Client; id: string }) {
           <Match when={asking() === 'create'}>
             <CreateDialog
               title={`New repository in ${answer().data!.slug}`}
-              label="Name"
+              field="name"
               helper="Such as api or tools/lint."
               create={(name, quota, key) => props.client.createRepository(props.id, name, quota, key)}
               created={list.reload}
@@ -220,6 +264,7 @@ export function NamespaceView(props: { client: Client; id: string }) {
           <Match when={asking() === 'edit'}>
             <EditDialog
               title="Change the namespace"
+              field="slug"
               warning="Renaming changes the address of every image in it. Clients that use the old one fail."
               name={answer().data!.slug}
               quota={answer().data!.quota_bytes}

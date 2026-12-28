@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createSignal, Match, Show, Switch } from 'solid-js';
+import { createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import { CAPABILITIES, type APIKey, type Capability, type Client, type Grant, type Namespace, type NewGrant, type Page, type Repository } from './client';
 import { on } from './events';
 import { moment } from './format';
 import { createQuery } from './query';
-import { ActionDialog, Button, Choice, createList, DeleteDialog, ListTable, Search, Text, Trouble } from './ui';
+import { ActionDialog, Button, Choice, createList, createRefusals, DeleteDialog, ListTable, Text, Trouble, TYPING, Who } from './ui';
 
 const ABOUT: Record<Capability, string> = {
   'registry:read': 'Read: pull images',
@@ -54,7 +54,11 @@ export function Grants(props: { client: Client }) {
       >
         {(g: Grant) => (
           <tr>
-            <td>{g.principal}</td>
+            <td>
+              <void-row-text>
+                <Who client={props.client} principal={g.principal} />
+              </void-row-text>
+            </td>
             <td>
               <void-badge size="sm" variant="outline" color={g.capability === 'registry:admin' ? 'warning' : 'default'}>
                 {g.capability}
@@ -67,7 +71,7 @@ export function Grants(props: { client: Client }) {
             <td>
               <void-row-text>
                 <span>{moment(g.created_at)}</span>
-                <span data-void-type="caption">{g.created_by}</span>
+                <Who client={props.client} principal={g.created_by} caption />
               </void-row-text>
             </td>
             <td>
@@ -135,41 +139,72 @@ function Where(props: { client: Client; grant: Grant }) {
 
 const FOUND = 20;
 
-/** Finds one thing among any number, by searching for it. */
+/** Finds one thing among any number: what is typed is searched for by the service. */
 function Finder<T>(props: {
   label: string;
+  /** Where to search. */
   of: string;
   ask: (q: string, signal: AbortSignal) => Promise<Page<T>>;
   option: (item: T) => { value: string; label: string };
   value: string;
   onChange: (value: string) => void;
+  helper?: string;
+  disabled?: boolean;
 }) {
+  const [typed, setTyped] = createSignal('');
   const [q, setQ] = createSignal('');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(timer));
   const { answer, reload } = createQuery(
     () => JSON.stringify([props.of, q()]),
-    (key, signal) => props.ask((JSON.parse(key) as [string, string])[1], signal),
+    async (key, signal): Promise<Page<T>> => {
+      const [, text] = JSON.parse(key) as [string, string];
+      return text ? props.ask(text, signal) : { items: [], next: '' };
+    },
   );
-  const options = () => {
-    const found = answer().data?.items.map(props.option) ?? [];
-    const first = answer().loading ? 'Searching…' : found.length ? 'Choose…' : 'Nothing matches';
-    // What was chosen isn't among what is found later.
-    const chosen = props.value && !found.some((o) => o.value === props.value) ? [{ value: props.value, label: `Chosen: ${props.value}` }] : [];
-    return [{ value: '', label: first }, ...chosen, ...found];
-  };
   return (
-    <void-stack gap="tight">
-      <Search label={`Search for a ${props.label.toLowerCase()}`} onSearch={setQ} />
-      <Choice
+    <>
+      <void-field
         label={props.label}
-        value={props.value}
-        options={options()}
-        onChange={props.onChange}
-        helper={answer().data?.next ? `The first ${FOUND} are listed. Search for others.` : undefined}
-      />
+        helper={answer().data?.next ? `The first ${FOUND} matches are listed. Type more to find others.` : props.helper}
+        required
+      >
+        <void-combobox
+          manual
+          required
+          placeholder={`Search for a ${props.label.toLowerCase()}`}
+          prop:value={props.value}
+          prop:disabled={props.disabled ?? false}
+          prop:loading={typed() !== q() || answer().loading}
+          ref={[
+            on<{ value: string }>('void-input', (d) => {
+              const text = d.value.trim();
+              setTyped(text);
+              clearTimeout(timer);
+              timer = setTimeout(() => setQ(text), TYPING);
+            }),
+            on<{ value: string }>('void-change', (d) => props.onChange(d.value)),
+          ]}
+        >
+          <void-combobox-content>
+            <For each={answer().data?.items.map(props.option) ?? []} keyed={(o) => o.value}>
+              {(o) => <void-option value={o().value}>{o().label}</void-option>}
+            </For>
+          </void-combobox-content>
+        </void-combobox>
+      </void-field>
       <Trouble answer={answer()} reload={reload} />
-    </void-stack>
+    </>
   );
 }
+
+const PREFIX_WORDS = 'Use lowercase letters, digits, dots, hyphens and underscores, with a dot, hyphen or underscore at the end.';
+
+/** What is wrong with a principal that the service refused. */
+const principalWords = (principal: string) =>
+  /^project:\S/.test(principal.trim())
+    ? 'A project can only be granted access to its own namespaces.'
+    : 'Start with user:, key:, mtls: or project:, followed by a name or ID.';
 
 function GrantDialog(props: { client: Client; saved: () => void; onClose: () => void }) {
   const [principal, setPrincipal] = createSignal('');
@@ -188,6 +223,7 @@ function GrantDialog(props: { client: Client; saved: () => void; onClose: () => 
     principal().trim() !== '' &&
     (where() === 'service' || (where() === 'namespace' ? ns() : repo()) !== '') &&
     (capability() !== 'registry:pin' || prefix().trim() !== '');
+  const refusals = createRefusals({ principal: () => principalWords(principal()), pin_prefix: PREFIX_WORDS });
   const run = async () => {
     const grant: NewGrant = { principal: principal().trim(), capability: capability() };
     if (where() === 'namespace') grant.namespace_id = ns();
@@ -197,8 +233,15 @@ function GrantDialog(props: { client: Client; saved: () => void; onClose: () => 
     props.saved();
   };
   return (
-    <ActionDialog title="New grant" action="Grant" disabled={!ready()} run={run} onClose={props.onClose}>
-      <Text label="Principal" helper="user:<sub>, key:<id>, mtls:<name> or project:<id>." required value={principal()} onInput={setPrincipal} />
+    <ActionDialog title="New grant" action="Grant" disabled={!ready()} refusals={refusals} run={run} onClose={props.onClose}>
+      <Text
+        label="Principal"
+        helper="user:<sub>, key:<id>, mtls:<name> or project:<id>."
+        error={refusals.at('principal')}
+        required
+        value={principal()}
+        onInput={refusals.edit('principal', setPrincipal)}
+      />
       <Choice
         label="Capability"
         value={capability()}
@@ -209,7 +252,14 @@ function GrantDialog(props: { client: Client; saved: () => void; onClose: () => 
         }}
       />
       <Show when={capability() === 'registry:pin'}>
-        <PrefixField value={prefix()} onInput={setPrefix} />
+        <Text
+          label="Pin prefix"
+          helper="Such as berlin. with a dot, underscore or hyphen at its end. No two grants in the same place may overlap."
+          error={refusals.at('pin_prefix')}
+          required
+          value={prefix()}
+          onInput={refusals.edit('pin_prefix', setPrefix)}
+        />
       </Show>
       <Choice label="Where" value={where()} options={places()} onChange={setWhere} />
       <Show when={where() !== 'service'}>
@@ -225,10 +275,12 @@ function GrantDialog(props: { client: Client; saved: () => void; onClose: () => 
           }}
         />
       </Show>
-      <Show when={where() === 'repository' && ns()}>
+      <Show when={where() === 'repository'}>
         <Finder
           label="Repository"
           of={ns()}
+          disabled={!ns()}
+          helper={ns() ? undefined : 'Choose its namespace first.'}
           ask={(q, signal) => props.client.repositories(ns(), { q, token: '', size: FOUND }, signal)}
           option={(r: Repository) => ({ value: r.image_repo_id, label: r.name })}
           value={repo()}
@@ -239,22 +291,11 @@ function GrantDialog(props: { client: Client; saved: () => void; onClose: () => 
   );
 }
 
-function PrefixField(props: { value: string; onInput: (v: string) => void }) {
-  return (
-    <Text
-      label="Pin prefix"
-      helper="Such as berlin. with a dot, underscore or hyphen at its end. No two grants in the same place may overlap."
-      required
-      value={props.value}
-      onInput={props.onInput}
-    />
-  );
-}
-
 /** Gives the pins of a grant to another principal, in one step. */
 function RotateDialog(props: { client: Client; grant: Grant; saved: () => void; onClose: () => void }) {
   const was = props.grant;
   const [principal, setPrincipal] = createSignal('');
+  const refusals = createRefusals({ principal: () => principalWords(principal()) });
   const run = async () => {
     await props.client.createGrant({
       principal: principal().trim(),
@@ -266,11 +307,18 @@ function RotateDialog(props: { client: Client; grant: Grant; saved: () => void; 
     props.saved();
   };
   return (
-    <ActionDialog title={`Rotate the grant for ${was.pin_prefix}`} action="Rotate" disabled={!principal().trim()} run={run} onClose={props.onClose}>
+    <ActionDialog title={`Rotate the grant for ${was.pin_prefix}`} action="Rotate" disabled={!principal().trim()} refusals={refusals} run={run} onClose={props.onClose}>
       <p>
         The new principal gets all pins below {was.pin_prefix}, and {was.principal} loses them, in the same step.
       </p>
-      <Text label="New principal" helper="Such as key:<id> of a new API key." required value={principal()} onInput={setPrincipal} />
+      <Text
+        label="New principal"
+        helper="Such as key:<id> of a new API key."
+        error={refusals.at('principal')}
+        required
+        value={principal()}
+        onInput={refusals.edit('principal', setPrincipal)}
+      />
     </ActionDialog>
   );
 }
@@ -344,7 +392,7 @@ export function Keys(props: { client: Client }) {
             <td>
               <void-row-text>
                 <span>{moment(k.created_at)}</span>
-                <span data-void-type="caption">{k.created_by}</span>
+                <Who client={props.client} principal={k.created_by} caption />
               </void-row-text>
             </td>
             <td>{k.expires_at ? moment(k.expires_at) : 'Never'}</td>
@@ -389,13 +437,28 @@ function KeyDialog(props: { client: Client; made: (key: APIKey) => void; onClose
   const [name, setName] = createSignal('');
   const [personal, setPersonal] = createSignal(false);
   const [expires, setExpires] = createSignal('');
+  const refusals = createRefusals({ name: 'Use up to 255 characters.', expires_at: 'Choose a day that is not over yet.' });
   const run = async () =>
     // Until the end of that day, where the person is.
     props.made(await props.client.createKey(name().trim(), personal(), expires() ? new Date(`${expires()}T23:59:59`).toISOString() : undefined));
   return (
-    <ActionDialog title="New API key" action="Create" disabled={!name().trim()} run={run} onClose={props.onClose}>
-      <Text label="Name" helper="What it is for, such as ci." required value={name()} onInput={setName} />
-      <Text label="Last day" helper="Optional. Without it the key never expires." type="date" value={expires()} onInput={setExpires} />
+    <ActionDialog title="New API key" action="Create" disabled={!name().trim()} refusals={refusals} run={run} onClose={props.onClose}>
+      <Text
+        label="Name"
+        helper="What it is for, such as ci."
+        error={refusals.at('name')}
+        required
+        value={name()}
+        onInput={refusals.edit('name', setName)}
+      />
+      <Text
+        label="Last day"
+        helper="Optional. Without it the key never expires."
+        error={refusals.at('expires_at')}
+        type="date"
+        value={expires()}
+        onInput={refusals.edit('expires_at', setExpires)}
+      />
       <void-checkbox prop:checked={personal()} ref={on<{ checked: boolean }>('void-change', (d) => setPersonal(d.checked))}>
         It signs in as me, with all that I may do
       </void-checkbox>

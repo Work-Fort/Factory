@@ -63,3 +63,8 @@ export function moment(at: string | { seconds: bigint } | undefined): string {
 export function shortDigest(digest: string): string {
   return digest.replace(/^(sha\d+:.{12}).+$/, '$1…');
 }
+
+/** A principal with enough of a key's ID to tell it from others. */
+export function shortPrincipal(principal: string): string {
+  return principal.replace(/^(key:key_[^-]{8}).+$/, '$1…');
+}

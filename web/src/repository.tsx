@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { ImagePinKind, type ImageManifest, type ImagePin, type TagPolicy } from '@workfort/proto';
+import { FactoryErrorCode, ImagePinKind, type ImageManifest, type ImagePin, type TagPolicy } from '@workfort/proto';
 import { createSignal, For, Match, Show, Switch, useContext } from 'solid-js';
 import type { Client, Repository } from './client';
 import { on } from './events';
@@ -8,7 +8,7 @@ import { Link, NavContext } from './nav';
 import { createQuery } from './query';
 import { EditDialog, used } from './registry';
 import type { RepositoryTab } from './route';
-import { ActionDialog, Button, Choice, createList, DeleteDialog, ListTable, Notice, problem, Text, Trouble } from './ui';
+import { ActionDialog, Button, Choice, createList, createRefusals, DeleteDialog, ListTable, Notice, problem, Text, Trouble, Who } from './ui';
 
 const KINDS = [
   { value: String(ImagePinKind.DEPLOYED), label: 'Deployed' },
@@ -85,6 +85,7 @@ export function RepositoryView(props: { client: Client; id: string; tab: Reposit
           <Match when={asking() === 'edit'}>
             <EditDialog
               title="Change the repository"
+              field="name"
               warning="Renaming changes the address of its images. Clients that use the old one fail."
               name={repo().name}
               quota={repo().quota_bytes}
@@ -176,7 +177,7 @@ function Images(props: { client: Client; id: string }) {
             <td>
               <void-row-text>
                 <span>{moment(i.pushedAt)}</span>
-                <span data-void-type="caption">{i.pushedBy}</span>
+                <Who client={props.client} principal={i.pushedBy} caption />
               </void-row-text>
             </td>
             <td>
@@ -248,9 +249,8 @@ function Pins(props: { client: Client; id: string }) {
             <td>
               <void-row-text>
                 <span>{moment(p.updatedAt)}</span>
-                <span data-void-type="caption">
-                  {p.updatedBy} · revision {String(p.revision)}
-                </span>
+                <span data-void-type="caption">Revision {String(p.revision)}</span>
+                <Who client={props.client} principal={p.updatedBy} caption />
               </void-row-text>
             </td>
             <td>
@@ -299,6 +299,18 @@ function PinDialog(props: { client: Client; id: string; pin?: ImagePin; digest?:
   const [kind, setKind] = createSignal(String(was?.kind ?? ImagePinKind.DEPLOYED));
   const [note, setNote] = createSignal(was?.note ?? '');
   const [owner, setOwner] = createSignal('');
+  const refusals = createRefusals(
+    {
+      pin_name: 'Use up to 128 lowercase letters, digits, dots, hyphens and underscores, with a letter or digit first.',
+      digest: 'Enter a whole digest: sha256: and 64 digits from 0 to f.',
+      note: 'This note is too long.',
+      owner_scope: "Enter how the pin's name starts, up to a dot, hyphen or underscore.",
+    },
+    {
+      [FactoryErrorCode.ALREADY_EXISTS]: { field: 'pin_name', words: 'This name is taken.' },
+      [FactoryErrorCode.MANIFEST_NOT_FOUND]: { field: 'digest', words: 'This repository has no image with this digest.' },
+    },
+  );
   let key = crypto.randomUUID();
   let asked = '';
   const run = async () => {
@@ -318,21 +330,37 @@ function PinDialog(props: { client: Client; id: string; pin?: ImagePin; digest?:
       title={was ? `Change the pin ${was.pinName}` : 'New pin'}
       action={was ? 'Save' : 'Pin'}
       disabled={!name().trim() || !digest().trim()}
+      refusals={refusals}
       run={run}
       onClose={props.onClose}
     >
       <Show when={!was}>
-        <Text label="Name" helper="Such as production or berlin.deployed." required value={name()} onInput={setName} />
+        <Text
+          label="Name"
+          helper="Such as production or berlin.deployed."
+          error={refusals.at('pin_name')}
+          required
+          value={name()}
+          onInput={refusals.edit('pin_name', setName)}
+        />
       </Show>
-      <Text label="Digest" helper="The image to keep, as sha256:…" required value={digest()} onInput={setDigest} />
+      <Text
+        label="Digest"
+        helper="The image to keep, as sha256:…"
+        error={refusals.at('digest')}
+        required
+        value={digest()}
+        onInput={refusals.edit('digest', setDigest)}
+      />
       <Choice label="Kind" value={kind()} options={KINDS} onChange={setKind} />
-      <Text label="Note" helper="Optional." value={note()} onInput={setNote} />
+      <Text label="Note" helper="Optional." error={refusals.at('note')} value={note()} onInput={refusals.edit('note', setNote)} />
       <Show when={!was}>
         <Text
           label="Owner prefix"
           helper="Optional. The pin prefix of a grant whose holder may change this pin too. Without it only admins may."
+          error={refusals.at('owner_scope')}
           value={owner()}
-          onInput={setOwner}
+          onInput={refusals.edit('owner_scope', setOwner)}
         />
       </Show>
     </ActionDialog>
@@ -360,6 +388,10 @@ function PolicyForm(props: { client: Client; id: string; policy: TagPolicy; save
   const [text, setText] = createSignal(before);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
+  const refusals = createRefusals({
+    immutable_patterns: () =>
+      patterns().length > 100 ? 'Use up to 100 patterns.' : 'Use letters, digits, dots, hyphens and underscores, and * for any text.',
+  });
   const patterns = () =>
     text()
       .split('\n')
@@ -370,11 +402,12 @@ function PolicyForm(props: { client: Client; id: string; policy: TagPolicy; save
     if (busy()) return;
     setBusy(true);
     setError('');
+    refusals.clear();
     try {
       await props.client.setPolicy(props.id, patterns(), was.revision);
       props.saved();
     } catch (err) {
-      setError(problem(err));
+      if (!refusals.take(err)) setError(problem(err));
     } finally {
       setBusy(false);
     }
@@ -384,9 +417,10 @@ function PolicyForm(props: { client: Client; id: string; policy: TagPolicy; save
       <void-stack gap="stack">
         <void-field
           label="Immutable tag patterns"
+          error={refusals.at('immutable_patterns')}
           helper="One per line, such as v*. Tags that match can be made, but not moved or deleted, and what they lead to is kept."
         >
-          <void-textarea autosize rows={4} max-rows={16} prop:value={text()} ref={on<{ value: string }>('void-input', (d) => setText(d.value))} />
+          <void-textarea autosize rows={4} max-rows={16} prop:value={text()} ref={on<{ value: string }>('void-input', (d) => refusals.edit('immutable_patterns', setText)(d.value))} />
         </void-field>
         <span data-void-type="caption">
           Revision {String(was.revision)} · changed {moment(was.updatedAt)}

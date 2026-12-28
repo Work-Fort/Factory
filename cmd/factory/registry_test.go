@@ -198,6 +198,9 @@ func TestAccessNeedsAnExplicitGrant(t *testing.T) {
 		f.api(400, f.admin(), "POST", "/grants", obj{"principal": "project:prj_1", "capability": "registry:read", "namespace_id": open})
 		f.api(400, f.admin(), "POST", "/grants", obj{"principal": "project:prj_1", "capability": "registry:read", "namespace_id": two})
 		f.api(400, f.admin(), "POST", "/grants", obj{"principal": "user:x", "capability": "registry:read"})
+		if e := f.api(400, f.admin(), "POST", "/grants", obj{"principal": "robot", "capability": "registry:read", "namespace_id": two}); e["field"] != "principal" {
+			t.Errorf("a principal of no kind: %v", e)
+		}
 
 		// A namespace's admin manages that one only.
 		f.grant("user:lead", one, "", "admin")

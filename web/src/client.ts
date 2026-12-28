@@ -23,6 +23,8 @@ export class APIError extends Error {
     readonly status: number,
     message: string,
     readonly code = FactoryErrorCode.UNSPECIFIED,
+    /** What the service calls the field of the request that is wrong, or "". */
+    readonly field = '',
   ) {
     super(message);
     this.name = 'APIError';
@@ -187,12 +189,13 @@ export function createClient(apiBase: string) {
     if (!response.ok) {
       let message = '';
       let code = FactoryErrorCode.UNSPECIFIED;
+      let field = '';
       try {
-        ({ message, code } = fromWireJson(FactoryErrorSchema, answer as never));
+        ({ message, code, field } = fromWireJson(FactoryErrorSchema, answer as never));
       } catch {
         // Not from Factory, but from a proxy before it.
       }
-      throw new APIError(response.status, message || response.statusText || `status ${response.status}`, code);
+      throw new APIError(response.status, message || response.statusText || `status ${response.status}`, code, field);
     }
     return answer;
   }
@@ -211,9 +214,9 @@ export function createClient(apiBase: string) {
     return { items: (answer[name] as T[] | undefined) ?? [], next: (answer.next_page_token as string | undefined) ?? '' };
   }
 
-  // The names behind the IDs in a page of grants. Few differ, and each is asked for once.
+  // The names behind the IDs in a page of a list. Few differ, and each is asked for once.
   const names = new Map<string, Promise<string>>();
-  const named = (key: string, ask: () => Promise<string>) => {
+  const named = (key: string, ask: () => Promise<string>): Promise<string> => {
     let name = names.get(key);
     if (!name) {
       name = ask();
@@ -299,6 +302,12 @@ export function createClient(apiBase: string) {
       as(RunGCResponseSchema, await call('POST', '/gc', { mode: GCMode[mode] }, undefined, LONG_TIMEOUT)),
 
     namespaceName: (ns: string) => named(ns, async () => (await namespace(ns)).slug),
+    /** The name of the robot key that is this principal; "" if the caller may not see that key, or it is gone. */
+    keyName: (principal: string) =>
+      named(principal, async () => {
+        const answer = (await get(paged('/api-keys', { q: principal, token: '', size: 25 }))) as { api_keys?: APIKey[] };
+        return answer.api_keys?.find((k) => k.principal === principal)?.name ?? '';
+      }),
     repositoryName: (repo: string) => named(repo, async () => (await repository(repo)).full_name),
   };
 }

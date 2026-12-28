@@ -2,12 +2,13 @@
 // How blobs are stored and backed up. Everything about keys that is shown here
 // is whether there are any, and the ID of the one in use: the keys themselves
 // are only in a file of the service.
-import { createSignal, Match, Show, Switch } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { Client, Queued, Settings, StorageMode, StorageStatus } from './client';
 import { on } from './events';
 import { bytes, count, plural, span } from './format';
 import { createQuery } from './query';
-import { ActionDialog, Button, Choice, Notice, problem, Text, Trouble } from './ui';
+import { ActionDialog, Button, createRefusals, Notice, problem, Trouble } from './ui';
 
 const POLL = 5_000;
 
@@ -131,9 +132,9 @@ function blocked(s: StorageStatus): string {
   if (s.encrypt_remote_blobs) return '';
   if (!s.encryption_configured) return 'Not available: the service has no encryption keys. Start it with --s3-encryption-key-file to use this.';
   if (s.storage_mode === 's3') {
-    return 'Not available while object storage has the only copy, since clients can only download from it directly. Change the storage mode to the local disk with copies first.';
+    return 'Not available while object storage has the only copy, since clients can only download from it directly. Set the storage mode to “Local disk, copied to object storage” first.';
   }
-  if (s.storage_mode === 'local') return 'Not available without an offsite backup. Change the storage mode to the local disk with copies first.';
+  if (s.storage_mode === 'local') return 'Not available without an offsite backup. Set the storage mode to “Local disk, copied to object storage” first.';
   return '';
 }
 
@@ -187,6 +188,7 @@ function Backup(props: { client: Client; status: StorageStatus; changed: () => v
               {blocked(s()) || 'Copies are encrypted before they leave this service.'} Direct downloads from R2 (307) are disabled for objects while they are
               encrypted: pulls are served from the local disk.
             </span>
+            <Encrypting status={s()} />
           </void-row-text>
           <void-switch
             aria-label="Encrypt backups in object storage"
@@ -207,10 +209,11 @@ function Backup(props: { client: Client; status: StorageStatus; changed: () => v
                 Direct R2 downloads remain unavailable for these blobs, and their encryption keys are still needed.
                 {s().storage_mode === 'dual' ? '' : ' Converting them needs the storage mode with copies.'}
               </span>
+              <Decrypting status={s()} />
             </void-row-text>
             <Show when={s().pending_decrypt_blobs === 0} fallback={<void-state color="info" pulse>Converting</void-state>}>
               <Button size="sm" color="warning" disabled={s().storage_mode !== 'dual'} onPress={() => setAsking('convert')}>
-                Convert existing backups to plaintext
+                Convert to plaintext
               </Button>
             </Show>
           </void-row>
@@ -221,11 +224,10 @@ function Backup(props: { client: Client; status: StorageStatus; changed: () => v
             <span data-void-type="caption">For recovery after the local disk was lost: fetches what is missing there from object storage.</span>
           </void-row-text>
           <Button size="sm" disabled={s().storage_mode !== 'dual'} onPress={() => setAsking('hydrate')}>
-            Hydrate missing local blobs
+            Hydrate
           </Button>
         </void-row>
       </void-rows>
-      <Conversion status={s()} />
       <Show when={hydrating()} keyed>
         {(q: Queued) => (
           <Notice color="info" title={q.queued_blobs === 0 ? 'No blob is missing on the local disk' : `Fetching ${blobs(q.queued_blobs, q.queued_bytes)}`}>
@@ -296,8 +298,8 @@ function Convert(props: { status: StorageStatus; after?: boolean; run: () => Pro
   return (
     <ActionDialog
       title={props.after ? 'Keep existing backups encrypted?' : 'Convert existing backups to plaintext?'}
-      action="Convert existing backups to plaintext"
-      cancel="Keep existing backups encrypted"
+      action="Convert to plaintext"
+      cancel="Keep encrypted"
       color="error"
       safe
       disabled={!sure()}
@@ -319,46 +321,48 @@ function Convert(props: { status: StorageStatus; after?: boolean; run: () => Pro
   );
 }
 
-/** How far the backup is on its way to what the settings ask for. */
-function Conversion(props: { status: StorageStatus }) {
+/** How far something is, right at what it belongs to. */
+function Progress(props: { label: string; value: number; max: number; status: StorageStatus; children: JSX.Element }) {
   const s = () => props.status;
-  const encrypting = () => s().encrypt_remote_blobs && s().plaintext_remote_blobs + s().unsynced_blobs + s().pending_plaintext_removals > 0;
-  const decrypting = () => !s().encrypt_remote_blobs && s().pending_decrypt_blobs > 0;
   const failures = () =>
     s().failed_replications + s().failed_plaintext_removals === 0
       ? 'No failures.'
       : `${plural(s().failed_replications, 'copy', 'copies')} and ${plural(s().failed_plaintext_removals, 'deletion')} failed at least once, and are tried again.`;
   return (
-    <Switch>
-      <Match when={encrypting()}>
-        <void-stack gap="tight">
-          <void-progress
-            aria-label="Backups encrypted"
-            prop:max={Math.max(s().total_blobs, 1)}
-            prop:value={s().encrypted_blobs}
-            color={s().failed_replications > 0 ? 'warning' : 'info'}
-          />
-          <span data-void-type="caption" role="status">
-            {count(s().encrypted_blobs)} of {plural(s().total_blobs, 'blob')} encrypted ({bytes(s().encrypted_bytes)} of {bytes(s().total_bytes)}).{' '}
-            {plural(s().pending_plaintext_removals, 'plaintext object')} still to delete. {failures()}
-          </span>
-        </void-stack>
-      </Match>
-      <Match when={decrypting()}>
-        <void-stack gap="tight">
-          <void-progress
-            aria-label="Backups converted to plaintext"
-            prop:max={s().encrypted_blobs + s().plaintext_remote_blobs}
-            prop:value={s().plaintext_remote_blobs}
-            color={s().failed_replications > 0 ? 'warning' : 'info'}
-          />
-          <span data-void-type="caption" role="status">
-            {count(s().plaintext_remote_blobs)} of {plural(s().encrypted_blobs + s().plaintext_remote_blobs, 'backup')} are plaintext.{' '}
-            {backups(s().encrypted_blobs, s().encrypted_bytes)} left. {failures()}
-          </span>
-        </void-stack>
-      </Match>
-    </Switch>
+    <>
+      <void-progress
+        aria-label={props.label}
+        prop:max={Math.max(props.max, 1)}
+        prop:value={props.value}
+        color={s().failed_replications > 0 ? 'warning' : 'info'}
+      />
+      <span data-void-type="caption" role="status">
+        {props.children} {failures()}
+      </span>
+    </>
+  );
+}
+
+function Encrypting(props: { status: StorageStatus }) {
+  const s = () => props.status;
+  return (
+    <Show when={s().encrypt_remote_blobs && s().plaintext_remote_blobs + s().unsynced_blobs + s().pending_plaintext_removals > 0}>
+      <Progress label="Backups encrypted" value={s().encrypted_blobs} max={s().total_blobs} status={s()}>
+        {count(s().encrypted_blobs)} of {plural(s().total_blobs, 'blob')} encrypted ({bytes(s().encrypted_bytes)} of {bytes(s().total_bytes)}).{' '}
+        {plural(s().pending_plaintext_removals, 'plaintext object')} still to delete.
+      </Progress>
+    </Show>
+  );
+}
+
+function Decrypting(props: { status: StorageStatus }) {
+  const s = () => props.status;
+  return (
+    <Show when={s().pending_decrypt_blobs > 0}>
+      <Progress label="Backups converted to plaintext" value={s().plaintext_remote_blobs} max={s().encrypted_blobs + s().plaintext_remote_blobs} status={s()}>
+        {count(s().plaintext_remote_blobs)} of {plural(s().encrypted_blobs + s().plaintext_remote_blobs, 'backup')} are plaintext.
+      </Progress>
+    </Show>
   );
 }
 
@@ -398,6 +402,9 @@ function SettingsForm(props: { client: Client; settings: Settings; changed: () =
   });
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
+  const refusals = createRefusals({
+    storage_mode: 'This needs object storage, which the service has none of. Start it with --s3-endpoint to use this.',
+  });
   const set = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
   const wrong = (n: (typeof NUMBERS)[number]) => {
     const text = draft()[n.key];
@@ -417,11 +424,12 @@ function SettingsForm(props: { client: Client; settings: Settings; changed: () =
     if (!ready()) return;
     setBusy(true);
     setError('');
+    refusals.clear();
     try {
       await props.client.changeSettings(change());
       props.changed();
     } catch (err) {
-      setError(problem(err));
+      if (!refusals.take(err)) setError(problem(err));
     } finally {
       setBusy(false);
     }
@@ -433,18 +441,52 @@ function SettingsForm(props: { client: Client; settings: Settings; changed: () =
       </void-section-head>
       <form onSubmit={save}>
         <void-stack gap="stack">
-          <Choice
-            label="Storage mode"
-            helper="Pushes wait for a moment while this changes. Changing to object storage only is refused until everything is there as plaintext."
-            value={draft().storage_mode}
-            options={MODES}
-            onChange={(v) => set({ storage_mode: v as StorageMode })}
-          />
-          <void-split>
-            <NumberField field={NUMBERS[0]} draft={draft()} error={wrong(NUMBERS[0])} set={set} />
-            <NumberField field={NUMBERS[1]} draft={draft()} error={wrong(NUMBERS[1])} set={set} />
-          </void-split>
-          <NumberField field={NUMBERS[2]} draft={draft()} error={wrong(NUMBERS[2])} set={set} />
+          <void-rows>
+            <void-row>
+              <void-row-text>
+                <span>Storage mode</span>
+                <span data-void-type="caption">
+                  Pushes wait for a moment while this changes. Changing to object storage only is refused until everything is there as plaintext.
+                </span>
+              </void-row-text>
+              <void-field error={refusals.at('storage_mode')}>
+                <void-select aria-label="Storage mode">
+                  <select
+                    onChange={(e: Event) =>
+                      refusals.edit('storage_mode', (v) => set({ storage_mode: v as StorageMode }))((e.currentTarget as HTMLSelectElement).value)
+                    }
+                  >
+                    <For each={MODES}>
+                      {(m) => (
+                        <option value={m.value} selected={m.value === draft().storage_mode}>
+                          {m.label}
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                </void-select>
+              </void-field>
+            </void-row>
+            <For each={NUMBERS}>
+              {(n) => (
+                <void-row>
+                  <void-row-text>
+                    <span>{n.label}</span>
+                    <span data-void-type="caption">{n.helper}</span>
+                  </void-row-text>
+                  <void-field error={wrong(n) || undefined}>
+                    <void-input
+                      type="number"
+                      autocomplete="off"
+                      aria-label={n.label}
+                      prop:value={draft()[n.key]}
+                      ref={on<{ value: string }>('void-input', (d) => set({ [n.key]: d.value }))}
+                    />
+                  </void-field>
+                </void-row>
+              )}
+            </For>
+          </void-rows>
           <Show when={error()}>
             <Notice color="error" title="The settings weren't saved">
               {error()}
@@ -458,18 +500,5 @@ function SettingsForm(props: { client: Client; settings: Settings; changed: () =
         </void-stack>
       </form>
     </void-section>
-  );
-}
-
-function NumberField(props: { field: (typeof NUMBERS)[number]; draft: Draft; error: string; set: (change: Partial<Draft>) => void }) {
-  return (
-    <Text
-      type="number"
-      label={props.field.label}
-      helper={props.field.helper}
-      error={props.error || undefined}
-      value={props.draft[props.field.key]}
-      onInput={(v) => props.set({ [props.field.key]: v })}
-    />
   );
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createSignal, Match, onCleanup, Switch } from 'solid-js';
+import { createEffect, createSignal, Match, onCleanup, Switch } from 'solid-js';
 import { Grants, Keys } from './access';
 import { Cleanup } from './cleanup';
 import type { Client } from './client';
@@ -43,6 +43,15 @@ export function App(props: { client: Client; fort?: string; route?: string }) {
     const p = place();
     return p.view === 'repository' ? p.tab : 'images';
   };
+  const section = () => (['registry', 'namespace', 'repository'].includes(view()) ? 'registry' : view());
+  // On a phone the links scroll sideways, and the current one may be out of sight.
+  let links: HTMLElement | undefined;
+  createEffect(section, () => {
+    const frame = requestAnimationFrame(() =>
+      links?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+    );
+    return () => cancelAnimationFrame(frame);
+  });
   return (
     <NavContext value={nav}>
       <void-page width="wide">
@@ -50,10 +59,10 @@ export function App(props: { client: Client; fort?: string; route?: string }) {
           <h1>Factory</h1>
           <p>Container images, who may use them, and where they are stored.</p>
         </void-page-head>
-        <nav aria-label="Factory">
+        <nav aria-label="Factory" ref={(el: HTMLElement) => (links = el)}>
           <void-scroll-area orientation="horizontal">
             <void-nav-links>
-              <Link to={{ view: 'registry' }} current={['registry', 'namespace', 'repository'].includes(view())}>
+              <Link to={{ view: 'registry' }} current={section() === 'registry'}>
                 Registry
               </Link>
               <Link to={{ view: 'grants' }} current={view() === 'grants'}>

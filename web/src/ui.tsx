@@ -3,8 +3,10 @@
 // searches it, so that its size doesn't matter.
 import type { JSX } from '@solidjs/web';
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import { APIError, type Page, type PageRequest } from './client';
+import { FactoryErrorCode } from '@workfort/proto';
+import { APIError, type Client, type Page, type PageRequest } from './client';
 import { on } from './events';
+import { shortPrincipal } from './format';
 import { createQuery, type Answer } from './query';
 
 export type Color = 'default' | 'error' | 'warning' | 'success' | 'info';
@@ -90,6 +92,38 @@ export function problem(err: unknown): string {
   return err.message;
 }
 
+/**
+ * What the service refuses about one field is said at that field, in words for
+ * people. `words` has them by the service's name of the field. `codes` has the
+ * refusals that name no field, but are about one all the same.
+ */
+export function createRefusals(
+  words: Record<string, string | (() => string)>,
+  codes: Partial<Record<FactoryErrorCode, { field: string; words: string }>> = {},
+) {
+  const [refused, setRefused] = createSignal<{ field: string; words: string } | undefined>(undefined);
+  return {
+    /** What to say at a field, if anything. */
+    at: (field: string) => (refused()?.field === field ? refused()!.words : undefined),
+    /** Whether a field says why, so that nothing else has to. */
+    take(err: unknown): boolean {
+      if (!(err instanceof APIError)) return false;
+      const known = words[err.field];
+      const now = known ? { field: err.field, words: typeof known === 'string' ? known : known() } : codes[err.code];
+      setRefused(now);
+      return now !== undefined;
+    },
+    clear: () => setRefused(undefined),
+    /** Sets a field, after which what was said about it no longer holds. */
+    edit: (field: string, set: (value: string) => void) => (value: string) => {
+      if (refused()?.field === field) setRefused(undefined);
+      set(value);
+    },
+  };
+}
+
+export type Refusals = ReturnType<typeof createRefusals>;
+
 export function Notice(props: { color: Color; title: string; children?: JSX.Element }) {
   return (
     <void-alert color={props.color}>
@@ -156,6 +190,8 @@ export function ActionDialog(props: {
   disabled?: boolean;
   /** The safe way out has the focus and stands out. */
   safe?: boolean;
+  /** Says at its fields what is wrong with them. The rest is said below them. */
+  refusals?: Refusals;
   run: () => Promise<unknown>;
   onClose: () => void;
   children: JSX.Element;
@@ -173,11 +209,12 @@ export function ActionDialog(props: {
     running = true;
     setBusy(true);
     setError('');
+    props.refusals?.clear();
     try {
       await props.run();
       if (!gone) props.onClose();
     } catch (err) {
-      if (!gone) setError(problem(err));
+      if (!gone && !props.refusals?.take(err)) setError(problem(err));
     } finally {
       running = false;
       if (!gone) setBusy(false);
@@ -227,8 +264,33 @@ export function DeleteDialog(props: { what: string; action?: string; run: () => 
   );
 }
 
+/** Who did something: a robot by the name of its key, if that can be found out, with its ID below. */
+export function Who(props: { client: Client; principal: string; caption?: boolean }) {
+  const { answer } = createQuery(
+    () => props.principal,
+    async (principal) => (principal.startsWith('key:') ? props.client.keyName(principal) : ''),
+  );
+  const type = () => (props.caption ? 'caption' : undefined);
+  return (
+    <Show
+      when={answer().data}
+      fallback={
+        <span data-void-type={type()} title={props.principal}>
+          {shortPrincipal(props.principal)}
+        </span>
+      }
+    >
+      <span data-void-type={type()}>{answer().data}</span>
+      <span data-void-type="caption" title={props.principal}>
+        {shortPrincipal(props.principal)}
+      </span>
+    </Show>
+  );
+}
+
 export const PAGE_SIZE = 25;
-const TYPING = 250;
+/** How long to wait for more typing before a search. */
+export const TYPING = 250;
 
 /**
  * A list that the service searches and cuts into pages. It gives only the
