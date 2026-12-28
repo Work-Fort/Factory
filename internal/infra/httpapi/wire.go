@@ -220,6 +220,12 @@ func refuseControl(w http.ResponseWriter, r *http.Request, err error) {
 	writeJSON(w, status, json.RawMessage(raw))
 }
 
+// ownerJSON is what an admin can say about a pin beyond the contract. Pins are
+// answered as the contract has them, without it.
+type ownerJSON struct {
+	OwnerScope *string `json:"owner_scope"`
+}
+
 type handler = func(pattern string, run func(*http.Request, domain.Caller) (answer, error))
 
 // retentionRoutes are the images, pins and tag policies of a repository, and
@@ -270,11 +276,16 @@ func (l *listener) retentionRoutes(handle handler) {
 	})
 	handle("POST "+repo+"/pins", func(r *http.Request, by domain.Caller) (answer, error) {
 		var m factoryv1.CreatePinRequest
-		if _, err := readMessage(r, &m); err != nil {
+		body, err := readMessage(r, &m)
+		if err != nil {
+			return answer{}, err
+		}
+		more, err := extras[ownerJSON](body)
+		if err != nil {
 			return answer{}, err
 		}
 		in, p, err := c.CreatePin(r.Context(), by, domain.Pin{RepoID: id(r), Name: m.PinName, Digest: domain.Digest(m.Digest),
-			Kind: pinKind(m.Kind), Note: m.Note}, m.IdempotencyKey)
+			Kind: pinKind(m.Kind), Note: m.Note}, more.OwnerScope, m.IdempotencyKey)
 		if err != nil {
 			return answer{}, err
 		}
@@ -282,11 +293,16 @@ func (l *listener) retentionRoutes(handle handler) {
 	})
 	handle("PUT "+repo+"/pins/{pin}", func(r *http.Request, by domain.Caller) (answer, error) {
 		var m factoryv1.UpdatePinRequest
-		if _, err := readMessage(r, &m); err != nil {
+		body, err := readMessage(r, &m)
+		if err != nil {
+			return answer{}, err
+		}
+		more, err := extras[ownerJSON](body)
+		if err != nil {
 			return answer{}, err
 		}
 		in, p, err := c.UpdatePin(r.Context(), by, domain.Pin{RepoID: id(r), Name: r.PathValue("pin"), Digest: domain.Digest(m.Digest),
-			Kind: pinKind(m.Kind), Note: m.Note}, m.ExpectedRevision)
+			Kind: pinKind(m.Kind), Note: m.Note}, more.OwnerScope, m.ExpectedRevision)
 		if err != nil {
 			return answer{}, err
 		}

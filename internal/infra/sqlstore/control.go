@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Work-Fort/Factory/internal/domain"
@@ -238,12 +239,12 @@ func (s *Store) RemovalDone(ctx context.Context, repo domain.ImageRepoID) error 
 	return s.tx(ctx, func(q querier) error { return q.exec(ctx, `DELETE FROM removals WHERE repo_id = ?`, repo) })
 }
 
-const selectGrant = `SELECT id, principal, capability, COALESCE(namespace_id, ''), COALESCE(repo_id, ''), created_by, created_at FROM grants`
+const selectGrant = `SELECT id, principal, capability, COALESCE(namespace_id, ''), COALESCE(repo_id, ''), pin_prefix, created_by, created_at FROM grants`
 
 func scanGrant(scan func(...any) error) (g domain.Grant, err error) {
 	var principal string
 	var created int64
-	if err := scan(&g.ID, &principal, &g.Capability, &g.NamespaceID, &g.RepoID, &g.CreatedBy, &created); err != nil {
+	if err := scan(&g.ID, &principal, &g.Capability, &g.NamespaceID, &g.RepoID, &g.PinPrefix, &g.CreatedBy, &created); err != nil {
 		return g, notFound(err)
 	}
 	g.CreatedAt = at(created)
@@ -260,22 +261,52 @@ func null[T ~string](s T) any {
 
 func (q querier) insertGrant(ctx context.Context, g domain.Grant) (domain.Grant, error) {
 	taken, err := q.exists(ctx, `SELECT id FROM grants WHERE principal = ? AND capability = ?
-		AND COALESCE(namespace_id, '') = ? AND COALESCE(repo_id, '') = ?`, g.Principal.String(), g.Capability, g.NamespaceID, g.RepoID)
+		AND COALESCE(namespace_id, '') = ? AND COALESCE(repo_id, '') = ? AND pin_prefix = ?`,
+		g.Principal.String(), g.Capability, g.NamespaceID, g.RepoID, g.PinPrefix)
 	if err != nil {
 		return g, err
 	}
 	if taken {
 		return g, fmt.Errorf("the grant %w", domain.ErrConflict)
 	}
+	if g.Capability == domain.CapPin {
+		others, err := all(ctx, q, scanGrant, selectGrant+` WHERE capability = ? AND namespace_id = ?`, string(domain.CapPin), g.NamespaceID)
+		if err != nil {
+			return g, err
+		}
+		if slices.ContainsFunc(others, g.Overlaps) {
+			return g, fmt.Errorf("a grant with an overlapping pin_prefix %w", domain.ErrConflict)
+		}
+	}
 	created := now()
 	g.ID, g.CreatedAt = newID("grt"), at(created)
-	return g, q.exec(ctx, `INSERT INTO grants (id, principal, capability, namespace_id, repo_id, created_by, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, g.ID, g.Principal.String(), string(g.Capability), null(g.NamespaceID), null(g.RepoID), g.CreatedBy, created)
+	return g, q.exec(ctx, `INSERT INTO grants (id, principal, capability, namespace_id, repo_id, pin_prefix, created_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.Principal.String(), string(g.Capability), null(g.NamespaceID), null(g.RepoID), g.PinPrefix, g.CreatedBy, created)
 }
 
 // CreateGrant implements domain.GrantStore. A repository's grant takes the
 // repository's own namespace.
-func (s *Store) CreateGrant(ctx context.Context, g domain.Grant) (out domain.Grant, err error) {
+func (s *Store) CreateGrant(ctx context.Context, g domain.Grant) (domain.Grant, error) {
+	return s.createGrant(ctx, g, func(querier, domain.Grant) error { return nil })
+}
+
+// ReplaceGrant implements domain.GrantStore.
+func (s *Store) ReplaceGrant(ctx context.Context, old string, g domain.Grant) (domain.Grant, error) {
+	return s.createGrant(ctx, g, func(q querier, g domain.Grant) error {
+		was, err := scanGrant(q.row(ctx, selectGrant+` WHERE id = ?`, old).Scan)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return err
+		}
+		if err != nil || !g.Replaces(was) {
+			// The same for both, so that nobody learns of grants elsewhere.
+			return domain.Invalid("replaces_grant_id", "it is no %s grant for the same pin_prefix in the same place", domain.CapPin)
+		}
+		return q.execOne(ctx, `DELETE FROM grants WHERE id = ?`, old)
+	})
+}
+
+// createGrant runs before in the same transaction, with the namespace filled in.
+func (s *Store) createGrant(ctx context.Context, g domain.Grant, before func(querier, domain.Grant) error) (out domain.Grant, err error) {
 	err = s.tx(ctx, func(q querier) error {
 		if g.RepoID != "" {
 			r, err := q.repository(ctx, g.RepoID)
@@ -287,6 +318,9 @@ func (s *Store) CreateGrant(ctx context.Context, g domain.Grant) (out domain.Gra
 			if _, err := q.namespace(ctx, g.NamespaceID); err != nil {
 				return err
 			}
+		}
+		if err := before(q, g); err != nil {
+			return err
 		}
 		out, err = q.insertGrant(ctx, g)
 		return err

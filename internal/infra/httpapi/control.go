@@ -65,12 +65,13 @@ type grantJSON struct {
 	Capability  domain.Capability  `json:"capability"`
 	NamespaceID domain.NamespaceID `json:"namespace_id,omitempty"`
 	ImageRepoID domain.ImageRepoID `json:"image_repo_id,omitempty"`
+	PinPrefix   string             `json:"pin_prefix,omitempty"`
 	CreatedBy   string             `json:"created_by"`
 	CreatedAt   time.Time          `json:"created_at"`
 }
 
 func toGrant(g domain.Grant) grantJSON {
-	return grantJSON{g.ID, g.Principal.String(), g.Capability, g.NamespaceID, g.RepoID, g.CreatedBy, g.CreatedAt}
+	return grantJSON{g.ID, g.Principal.String(), g.Capability, g.NamespaceID, g.RepoID, g.PinPrefix, g.CreatedBy, g.CreatedAt}
 }
 
 type keyJSON struct {
@@ -314,6 +315,8 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 			Capability  domain.Capability  `json:"capability"`
 			NamespaceID domain.NamespaceID `json:"namespace_id"`
 			ImageRepoID domain.ImageRepoID `json:"image_repo_id"`
+			PinPrefix   string             `json:"pin_prefix"`
+			Replaces    string             `json:"replaces_grant_id"`
 		}](r)
 		if err != nil {
 			return answer{}, err
@@ -322,7 +325,8 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 		if err != nil {
 			return answer{}, err
 		}
-		g, err := c.CreateGrant(r.Context(), by, domain.Grant{Principal: p, Capability: in.Capability, NamespaceID: in.NamespaceID, RepoID: in.ImageRepoID})
+		g, err := c.CreateGrant(r.Context(), by, domain.Grant{Principal: p, Capability: in.Capability, NamespaceID: in.NamespaceID,
+			RepoID: in.ImageRepoID, PinPrefix: in.PinPrefix}, in.Replaces)
 		return answer{http.StatusCreated, toGrant(g)}, err
 	})
 	handle("DELETE /api/v1/grants/{id}", func(r *http.Request, by domain.Caller) (answer, error) {

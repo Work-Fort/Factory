@@ -13,11 +13,11 @@ import (
 	"github.com/Work-Fort/Factory/internal/domain"
 )
 
-const selectPin = `SELECT repo_id, name, digest, kind, note, revision, created_at, updated_at, updated_by FROM pins`
+const selectPin = `SELECT repo_id, name, digest, kind, note, revision, created_at, updated_at, updated_by, owner_scope FROM pins`
 
 func scanPin(scan func(...any) error) (p domain.Pin, err error) {
 	var created, updated int64
-	err = scan(&p.RepoID, &p.Name, &p.Digest, &p.Kind, &p.Note, &p.Revision, &created, &updated, &p.UpdatedBy)
+	err = scan(&p.RepoID, &p.Name, &p.Digest, &p.Kind, &p.Note, &p.Revision, &created, &updated, &p.UpdatedBy, &p.OwnerScope)
 	p.CreatedAt, p.UpdatedAt = at(created), at(updated)
 	if errors.Is(notFound(err), domain.ErrNotFound) {
 		err = domain.ErrPinNotFound
@@ -25,9 +25,33 @@ func scanPin(scan func(...any) error) (p domain.Pin, err error) {
 	return p, err
 }
 
-// pin returns a pin that is at the expected revision.
-func (q querier) pin(ctx context.Context, repo domain.ImageRepoID, name string, expected int64) (domain.Pin, error) {
+func notOwned(name string) error {
+	return fmt.Errorf("%w: pin %q belongs to others", domain.ErrForbidden, name)
+}
+
+// inForce fails with ErrForbidden if the grant behind by was taken away since
+// the caller's rights were read.
+func (q querier) inForce(ctx context.Context, by domain.PinAuthority) error {
+	if by.Admin {
+		return nil
+	}
+	found, err := q.exists(ctx, `SELECT id FROM grants WHERE id = ?`, by.Grant.ID)
+	if err == nil && !found {
+		err = fmt.Errorf("%w: the grant was taken away", domain.ErrForbidden)
+	}
+	return err
+}
+
+// pin returns a pin that by may change and that is at the expected revision. It
+// tells the revision only to who may change the pin.
+func (q querier) pin(ctx context.Context, repo domain.ImageRepoID, name string, expected int64, by domain.PinAuthority) (domain.Pin, error) {
+	if err := q.inForce(ctx, by); err != nil {
+		return domain.Pin{}, err
+	}
 	p, err := scanPin(q.row(ctx, selectPin+` WHERE repo_id = ? AND name = ?`, repo, name).Scan)
+	if err == nil && !by.Owns(p) {
+		return domain.Pin{}, notOwned(name)
+	}
 	if err == nil && p.Revision != expected {
 		err = &domain.StaleRevisionError{Current: p.Revision}
 	}
@@ -35,9 +59,19 @@ func (q querier) pin(ctx context.Context, repo domain.ImageRepoID, name string, 
 }
 
 // CreatePin implements domain.PinStore.
-func (s *Store) CreatePin(ctx context.Context, p domain.Pin, idem domain.Idempotency) (out domain.Pin, err error) {
+func (s *Store) CreatePin(ctx context.Context, p domain.Pin, idem domain.Idempotency, by domain.PinAuthority) (out domain.Pin, err error) {
+	if !by.Owns(p) {
+		return out, notOwned(p.Name)
+	}
+	request := []any{p.Name, p.Digest, p.Kind, p.Note}
+	if p.OwnerScope != "" { // left out otherwise, as in keys from before there were scopes
+		request = append(request, p.OwnerScope)
+	}
 	err = s.tx(ctx, func(q querier) (err error) {
-		out, err = idempotent(ctx, q, idem, []any{p.Name, p.Digest, p.Kind, p.Note}, func() (domain.Pin, error) {
+		if err := q.inForce(ctx, by); err != nil {
+			return err
+		}
+		out, err = idempotent(ctx, q, idem, request, func() (domain.Pin, error) {
 			taken, err := q.exists(ctx, `SELECT name FROM pins WHERE repo_id = ? AND name = ?`, p.RepoID, p.Name)
 			if err == nil && taken {
 				err = fmt.Errorf("pin %q %w", p.Name, domain.ErrConflict)
@@ -54,8 +88,8 @@ func (s *Store) CreatePin(ctx context.Context, p domain.Pin, idem domain.Idempot
 			}
 			created := now()
 			p.Revision, p.CreatedAt, p.UpdatedAt = last+1, at(created), at(created)
-			return p, q.exec(ctx, `INSERT INTO pins (repo_id, name, digest, kind, note, revision, created_at, updated_at, updated_by)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.RepoID, p.Name, p.Digest, string(p.Kind), p.Note, p.Revision, created, created, p.UpdatedBy)
+			return p, q.exec(ctx, `INSERT INTO pins (repo_id, name, digest, kind, note, revision, created_at, updated_at, updated_by, owner_scope)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.RepoID, p.Name, p.Digest, string(p.Kind), p.Note, p.Revision, created, created, p.UpdatedBy, p.OwnerScope)
 		})
 		return err
 	})
@@ -63,9 +97,9 @@ func (s *Store) CreatePin(ctx context.Context, p domain.Pin, idem domain.Idempot
 }
 
 // UpdatePin implements domain.PinStore.
-func (s *Store) UpdatePin(ctx context.Context, p domain.Pin, expected int64) (out domain.Pin, err error) {
+func (s *Store) UpdatePin(ctx context.Context, p domain.Pin, owner *string, expected int64, by domain.PinAuthority) (out domain.Pin, err error) {
 	err = s.tx(ctx, func(q querier) (err error) {
-		if out, err = q.pin(ctx, p.RepoID, p.Name, expected); err != nil {
+		if out, err = q.pin(ctx, p.RepoID, p.Name, expected, by); err != nil {
 			return err
 		}
 		if err := q.complete(ctx, p.RepoID, p.Digest); err != nil {
@@ -74,16 +108,22 @@ func (s *Store) UpdatePin(ctx context.Context, p domain.Pin, expected int64) (ou
 		updated := now()
 		out.Digest, out.Kind, out.Note, out.UpdatedBy = p.Digest, p.Kind, p.Note, p.UpdatedBy
 		out.Revision, out.UpdatedAt = expected+1, at(updated)
-		return q.exec(ctx, `UPDATE pins SET digest = ?, kind = ?, note = ?, revision = ?, updated_at = ?, updated_by = ? WHERE repo_id = ? AND name = ?`,
-			out.Digest, string(out.Kind), out.Note, out.Revision, updated, out.UpdatedBy, p.RepoID, p.Name)
+		if owner != nil {
+			out.OwnerScope = *owner
+		}
+		if !by.Owns(out) { // nor may it be given away
+			return notOwned(p.Name)
+		}
+		return q.exec(ctx, `UPDATE pins SET digest = ?, kind = ?, note = ?, revision = ?, updated_at = ?, updated_by = ?, owner_scope = ? WHERE repo_id = ? AND name = ?`,
+			out.Digest, string(out.Kind), out.Note, out.Revision, updated, out.UpdatedBy, out.OwnerScope, p.RepoID, p.Name)
 	})
 	return out, err
 }
 
 // DeletePin implements domain.PinStore.
-func (s *Store) DeletePin(ctx context.Context, repo domain.ImageRepoID, name string, expected int64) error {
+func (s *Store) DeletePin(ctx context.Context, repo domain.ImageRepoID, name string, expected int64, by domain.PinAuthority) error {
 	return s.tx(ctx, func(q querier) error {
-		if _, err := q.pin(ctx, repo, name, expected); err != nil {
+		if _, err := q.pin(ctx, repo, name, expected, by); err != nil {
 			return err
 		}
 		if err := q.exec(ctx, `INSERT INTO retired_pins (repo_id, name, revision) VALUES (?, ?, ?)

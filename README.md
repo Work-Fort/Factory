@@ -175,9 +175,10 @@ on a namespace with all its repositories:
 | `registry:write` | push (clients need `registry:read` too) |
 | `registry:admin` | manage it and its grants, and delete content |
 | `registry:gc` | collect garbage; on the service, that of all repositories |
+| `registry:pin` | manage the pins below its `pin_prefix`: see [Delegated pins](#delegated-pins) |
 
 None implies another, except that the control API also shows what `registry:admin`
-manages. `registry:admin` on neither a namespace nor a repository makes a service
+manages and where `registry:pin` applies. `registry:admin` on neither a namespace nor a repository makes a service
 admin, who manages and sees everything but can't pull any image without a grant.
 
 Principals are `user:<sub>` (OIDC), `mtls:<name>` (client certificate),
@@ -196,6 +197,45 @@ docker login registry.example -u ci    # the password is the key; any user name 
 that is good for a few minutes, only on `/v2/`, and only for what was both asked
 for and granted. Grants are checked again at every request, so taking one away
 works at once.
+
+### Delegated pins
+
+`registry:pin` lets a deployment controller keep the images that it runs, without
+`registry:admin`. It shows the repository, its images and its pins in the API, and
+allows nothing else: pulling still takes `registry:read`.
+
+```sh
+api /grants -d '{"principal": "key:<id>", "capability": "registry:pin", "image_repo_id": "<id>", "pin_prefix": "berlin."}'
+```
+
+- Such a grant is on a repository or namespace, never on the service, and must have
+  a `pin_prefix`: 2 to 127 of `a-z`, `0-9`, `.`, `_` and `-`, ending with one of the
+  last three. No other capability has one.
+- `berlin.` covers `berlin.deployed`, but neither `berlin.` itself nor
+  `berlin2.deployed`.
+- Prefixes can't overlap: with `berlin.` granted, `berlin.` and `berlin.eu.` are
+  refused (`409`) for the same repository, for anyone. A grant on a namespace counts
+  in all its repositories. Different repositories can have the same prefix.
+
+A pin that is made this way belongs to its prefix, and only grants with exactly
+that prefix, and admins, can change it. **Pins that an admin made, and all from
+before there were prefixes, are for admins only, whatever their name.** To hand one
+over, an admin sends `"owner_scope": "berlin."` when creating or updating it, and
+`""` takes it back. Without `owner_scope` an update by an admin leaves the owner as
+it is. Answers don't show it, since the contract has no field for it.
+
+To rotate a credential, grant the same prefix to the new principal and name the old
+grant. Both happen in one step, and the new principal has all pins of the prefix:
+
+```sh
+api /grants -d '{"principal": "key:<new>", "capability": "registry:pin", "image_repo_id": "<id>", "pin_prefix": "berlin.", "replaces_grant_id": "<old>"}'
+```
+
+Deleting the old grant first and then making the new one works too, with a gap.
+
+**Give each installation a principal and a prefix of its own.** Several prefixes
+granted to one credential that installations share don't isolate them: each can
+then change the pins of all.
 
 ## Develop
 

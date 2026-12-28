@@ -132,7 +132,7 @@ func (b *bench) image(layer string) domain.Digest {
 }
 
 func (b *bench) pin(name string, d domain.Digest) (domain.Pin, error) {
-	_, p, err := b.control.CreatePin(b.Context(), b.me, domain.Pin{RepoID: b.repo.ID, Name: name, Digest: d, Kind: domain.PinRelease}, rand.Text())
+	_, p, err := b.control.CreatePin(b.Context(), b.me, domain.Pin{RepoID: b.repo.ID, Name: name, Digest: d, Kind: domain.PinRelease}, nil, rand.Text())
 	return p, err
 }
 
@@ -174,7 +174,7 @@ func TestChangesDuringCollection(t *testing.T) {
 		{"pin a swept image", func(b *bench) error { _, err := b.pin("p", old); return err }, domain.ErrManifestNotFound},
 		{"pin a kept image", func(b *bench) error { _, err := b.pin("p", app); return err }, nil},
 		{"move a pin to a swept image", func(b *bench) error {
-			_, _, err := b.control.UpdatePin(b.Context(), b.me, domain.Pin{RepoID: b.repo.ID, Name: "keep", Digest: old, Kind: domain.PinRelease}, b.revision("keep"))
+			_, _, err := b.control.UpdatePin(b.Context(), b.me, domain.Pin{RepoID: b.repo.ID, Name: "keep", Digest: old, Kind: domain.PinRelease}, nil, b.revision("keep"))
 			return err
 		}, domain.ErrManifestNotFound},
 		{"delete a pin", func(b *bench) error {
@@ -203,7 +203,7 @@ func TestChangesDuringCollection(t *testing.T) {
 					b.gates.marking, b.gates.sweeping = nil, nil
 					if pins, _ := b.db.Pins(b.Context(), b.repo.ID); len(pins) > 0 {
 						for _, p := range pins {
-							must(b.T, b.db.DeletePin(b.Context(), b.repo.ID, p.Name, p.Revision))
+							must(b.T, b.db.DeletePin(b.Context(), b.repo.ID, p.Name, p.Revision, domain.PinAuthority{Admin: true}))
 						}
 					}
 					if p, _ := b.db.TagPolicy(b.Context(), b.repo.ID); len(p.Patterns) > 0 {
@@ -213,7 +213,7 @@ func TestChangesDuringCollection(t *testing.T) {
 					_ = b.db.DeleteTag(b.Context(), b.repo.ID, "v1")
 					b.image(appLayer)
 					b.image(oldLayer)
-					_, err := b.db.CreatePin(b.Context(), domain.Pin{RepoID: b.repo.ID, Name: "keep", Digest: app, Kind: domain.PinDeployed}, domain.Idempotency{})
+					_, err := b.db.CreatePin(b.Context(), domain.Pin{RepoID: b.repo.ID, Name: "keep", Digest: app, Kind: domain.PinDeployed}, domain.Idempotency{}, domain.PinAuthority{Admin: true})
 					must(b.T, err)
 					b.later.Store(int64(48 * time.Hour))
 					gate := make(chan chan struct{})
@@ -286,7 +286,7 @@ func TestCollectionWaitsForChanges(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
-		_, err = b.db.CreatePin(b.Context(), domain.Pin{RepoID: b.repo.ID, Name: "p", Digest: d, Kind: domain.PinDeployed}, domain.Idempotency{})
+		_, err = b.db.CreatePin(b.Context(), domain.Pin{RepoID: b.repo.ID, Name: "p", Digest: d, Kind: domain.PinDeployed}, domain.Idempotency{}, domain.PinAuthority{Admin: true})
 		must(b.T, err)
 		leave()
 		must(b.T, <-ended)

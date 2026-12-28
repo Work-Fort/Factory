@@ -78,21 +78,37 @@ func (r Rights) OnRepository(repo domain.ImageRepository, c domain.Capability) b
 	})
 }
 
+// onPin returns the grant by which the caller, if no admin, manages pins with
+// this name in repo. There is at most one, since prefixes don't overlap.
+func (r Rights) onPin(repo domain.ImageRepository, name string) (domain.Grant, bool) {
+	i := slices.IndexFunc(r.grants, func(g domain.Grant) bool {
+		return applies(g, repo.NamespaceID, repo.ProjectID) && (g.RepoID == "" || g.RepoID == repo.ID) &&
+			g.Capability == domain.CapPin && domain.InPinPrefix(name, g.PinPrefix)
+	})
+	if i < 0 {
+		return domain.Grant{}, false
+	}
+	return r.grants[i], true
+}
+
+// shows are the capabilities that include seeing the thing in the control API.
+var shows = []domain.Capability{domain.CapRead, domain.CapAdmin, domain.CapPin}
+
 // readsNamespace reports whether the control API shows n to the caller, with
 // all its repositories. There, managing a thing includes seeing it. To pull is
 // another matter: that takes OnRepository with CapRead.
 func (r Rights) readsNamespace(n domain.Namespace) bool {
-	return r.Service() || r.OnNamespace(n, domain.CapRead) || r.OnNamespace(n, domain.CapAdmin)
+	return r.Service() || slices.ContainsFunc(shows, func(c domain.Capability) bool { return r.OnNamespace(n, c) })
 }
 
 func (r Rights) readsRepository(repo domain.ImageRepository) bool {
-	return r.Service() || r.OnRepository(repo, domain.CapRead) || r.OnRepository(repo, domain.CapAdmin)
+	return r.Service() || slices.ContainsFunc(shows, func(c domain.Capability) bool { return r.OnRepository(repo, c) })
 }
 
 // readsInside reports whether the caller reads n or a repository in it.
 func (r Rights) readsInside(n domain.Namespace) bool {
 	return r.readsNamespace(n) || slices.ContainsFunc(r.grants, func(g domain.Grant) bool {
-		return applies(g, n.ID, n.ProjectID) && (g.Capability == domain.CapRead || g.Capability == domain.CapAdmin)
+		return applies(g, n.ID, n.ProjectID) && slices.Contains(shows, g.Capability)
 	})
 }
 
