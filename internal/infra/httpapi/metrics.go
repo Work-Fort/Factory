@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,7 +26,7 @@ type Metrics struct {
 }
 
 // NewMetrics returns the service's metrics.
-func NewMetrics(version string, health *app.Health, transfers func() int) *Metrics {
+func NewMetrics(version string, health *app.Health, registry *app.Registry) *Metrics {
 	m := &Metrics{
 		registry: prometheus.NewRegistry(),
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -54,9 +55,62 @@ func NewMetrics(version string, health *app.Health, transfers func() int) *Metri
 		}),
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "factory_transfers", Help: "Registry requests under way that hold a slot.",
-		}, func() float64 { return float64(transfers()) }),
+		}, func() float64 { return float64(registry.Transfers()) }),
+		storageCollector{registry},
 	)
 	return m
+}
+
+// storageCollector reads how the copies in object storage stand, once per scrape.
+type storageCollector struct{ registry *app.Registry }
+
+var (
+	pendingBlobs = prometheus.NewDesc("factory_blob_replication_pending_blobs", "Blobs that are only on the local disk and wait to be replicated.", nil, nil)
+	pendingBytes = prometheus.NewDesc("factory_blob_replication_pending_bytes", "Size of the blobs that wait to be replicated.", nil, nil)
+	oldestAge    = prometheus.NewDesc("factory_blob_replication_oldest_age_seconds", "How long the first of the waiting blobs has waited; 0 without any.", nil, nil)
+	stalled      = prometheus.NewDesc("factory_blob_replication_stalled", "Whether that is as long as replication_stall_age_seconds.", nil, nil)
+	replications = prometheus.NewDesc("factory_blob_replication_total", "Attempts to replicate a blob, by result.", []string{"result"}, nil)
+	hydrations   = prometheus.NewDesc("factory_blob_hydration_total", "Attempts to bring a blob back to the local disk, by result.", []string{"result"}, nil)
+	incidents    = prometheus.NewDesc("factory_blob_durability_incidents_total", "Times that the only copy of a blob was found missing.", nil, nil)
+)
+
+// Describe implements prometheus.Collector.
+func (storageCollector) Describe(out chan<- *prometheus.Desc) {
+	for _, d := range []*prometheus.Desc{pendingBlobs, pendingBytes, oldestAge, stalled, replications, hydrations, incidents} {
+		out <- d
+	}
+}
+
+const collectTimeout = 2 * time.Second
+
+// Collect implements prometheus.Collector. Without the database the gauges are
+// left out, rather than saying that all is well.
+func (c storageCollector) Collect(out chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), collectTimeout)
+	defer cancel()
+	s, err := c.registry.StorageStatus(ctx)
+	gauge := func(d *prometheus.Desc, v float64) { out <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v) }
+	if err != nil {
+		slog.Warn("metrics: could not read the replication backlog", "err", err)
+	} else {
+		gauge(pendingBlobs, float64(s.Backlog.Blobs))
+		gauge(pendingBytes, float64(s.Backlog.Bytes))
+		gauge(oldestAge, s.OldestAge.Seconds())
+		stall := 0.0
+		if s.Stalled {
+			stall = 1
+		}
+		gauge(stalled, stall)
+	}
+	count := func(d *prometheus.Desc, n int64, labels ...string) {
+		out <- prometheus.MustNewConstMetric(d, prometheus.CounterValue, float64(n), labels...)
+	}
+	for d, r := range map[*prometheus.Desc]app.Results{replications: s.Replications, hydrations: s.Hydrations} {
+		count(d, r.OK, "ok")
+		count(d, r.Error, "error")
+		count(d, r.Fenced, "fenced")
+	}
+	count(incidents, s.Incidents)
 }
 
 func (m *Metrics) handler() http.Handler {

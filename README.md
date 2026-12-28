@@ -18,11 +18,8 @@ Every flag of `factory daemon --help` can also be set in the environment
 is needed to start; limits and access are kept in the database.
 
 - **Database:** a SQLite file, or a `postgres://` URL in `--db`.
-- **Blobs:** in `--data-dir`, or in S3-compatible storage with `--s3-endpoint`
-  and the settings next to it. With S3, clients download blobs from the storage
-  by short-lived signed links (`307`). A link works for anyone who has it until
-  it expires. The storage must have another host name than Factory, or clients
-  may send it their registry token too. Uploads go through `--data-dir`.
+- **Blobs:** in `--data-dir`, in S3-compatible storage, or in both: see
+  [Storage](#storage). Uploads always go through `--data-dir`.
 - **TLS:** `--tls-cert` for the main listener, and `--mtls-addr` for one that
   signs callers in by client certificate. Renewed files are read by themselves.
 - Behind a proxy that ends TLS, set `--public-url`: clients get their tokens there.
@@ -90,6 +87,67 @@ and other artifacts that refer to a kept image. Pushes and changes wait
 meanwhile, for up to 10 seconds, and are then told to try again (`503`, or `409`
 in the API). Pulls go on. `/repositories/{id}/gc` only deletes the blobs of one
 repository that have no manifest there.
+
+## Storage
+
+`--s3-endpoint` and the flags next to it say how to reach S3-compatible storage
+such as Cloudflare R2. The setting `storage_mode` says what it is used for:
+
+| `storage_mode` | Blobs are | Pulls |
+|---|---|---|
+| `local` | in `--data-dir` | from the disk |
+| `s3` | in object storage | by a signed link (`307`) |
+| `dual` | in `--data-dir`, and copied to object storage in the background | from the disk, or by a signed link if it isn't there |
+
+A database that has no mode yet starts with `s3` if object storage is configured,
+and else with `local`. If there are blobs on the disk already it also starts with
+`local`: adding object storage changes nothing until you choose a mode.
+
+```sh
+api /settings -X PATCH -d '{"storage_mode": "dual"}'
+```
+
+In the `dual` mode a push is answered (`201`) when the disk has the blob and the
+database knows that it is still to be replicated. **Until that is done the disk
+has the only copy.** What fails is tried again after 1 second to 5 minutes, also
+after a restart. A blob that is missing on the disk is linked to, and fetched
+back in the background: it is served from the disk again once its size and digest
+were checked. Deletions go to both storages, and are repeated until both are done.
+
+A signed link works for anyone who has it until it expires. Object storage must
+have another host name than Factory, or clients may send it their registry token
+too. Give the bucket a lifecycle rule that aborts incomplete multipart uploads,
+since a process that is killed can leave some.
+
+| Setting | Default | |
+|---|---|---|
+| `replication_concurrency` | 4 | uploads to object storage at a time, 1 to 32 |
+| `hydration_concurrency` | 4 | downloads back to the disk at a time, 1 to 32 |
+| `replication_stall_age_seconds` | 1800 | when waiting blobs count as stalled, at least 60 |
+
+Changing to `dual` queues all blobs that object storage lacks. Changing to `s3` is
+refused (`409`) while there are any. The mode changes when the pushes under way
+have ended, and others wait meanwhile, as during a collection. After leaving `s3`
+or `dual`, keep object storage configured: blobs may only be there.
+
+`/metrics` has `factory_blob_replication_pending_blobs`, `_pending_bytes`,
+`_oldest_age_seconds`, `_stalled` and `_total{result}`, and
+`factory_blob_hydration_total{result}`, where `result` is `ok`, `error` or
+`fenced` (the blob was deleted or pushed again meanwhile).
+`factory_blob_durability_incidents_total` counts how often a blob was found
+missing that has no good copy elsewhere. Its log line starts with
+`DURABILITY INCIDENT` and names the blob; pushing it again repairs it. Alert on:
+
+```yaml
+- alert: FactoryReplicationStalled
+  expr: factory_blob_replication_stalled == 1
+  for: 5m
+- alert: FactoryBlobLost
+  expr: increase(factory_blob_durability_incidents_total[15m]) > 0
+- alert: FactoryReplicationUnknown
+  expr: absent(factory_blob_replication_stalled)
+  for: 5m
+```
 
 ## Import images of others
 

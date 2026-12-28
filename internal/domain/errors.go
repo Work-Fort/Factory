@@ -33,6 +33,8 @@ var (
 	ErrManifestInvalid     = errors.New("invalid manifest")
 	// ErrProtected means that a pin or an immutable tag keeps it as it is.
 	ErrProtected = errors.New("protected by a pin or the tag policy")
+	// ErrFenced means that a blob was deleted or pushed again meanwhile.
+	ErrFenced = errors.New("the blob is no longer the one that was asked about")
 	// ErrCollecting means that garbage collection holds changes back.
 	ErrCollecting          = errors.New("garbage collection is running: try again later")
 	ErrInvalidGCMode       = errors.New("the mode must be GC_MODE_DRY_RUN or GC_MODE_SWEEP")

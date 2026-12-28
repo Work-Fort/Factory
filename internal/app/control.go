@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Work-Fort/Factory/internal/domain"
@@ -33,11 +34,12 @@ type Control struct {
 	registry *Registry
 	now      func() time.Time
 	pages    pages
+	settings sync.Mutex
 }
 
 // NewControl returns a Control. It signs page tokens with pageKey.
 func NewControl(s ControlStores, auth *Authorizer, registry *Registry, now func() time.Time, pageKey []byte) *Control {
-	return &Control{s, auth, registry, now, pages{pageKey}}
+	return &Control{stores: s, auth: auth, registry: registry, now: now, pages: pages{pageKey}}
 }
 
 func changed(c domain.Caller, what string, args ...any) {
@@ -313,11 +315,6 @@ func (c *Control) DeleteRepository(ctx context.Context, by domain.Caller, id dom
 	if err != nil {
 		return err
 	}
-	leave, err := c.registry.barrier.enter(ctx)
-	if err != nil {
-		return err
-	}
-	defer leave()
 	if err := c.deleteRecords(ctx, id); err != nil {
 		return err
 	}
@@ -330,6 +327,11 @@ func (c *Control) DeleteRepository(ctx context.Context, by domain.Caller, id dom
 }
 
 func (c *Control) deleteRecords(ctx context.Context, id domain.ImageRepoID) error {
+	leave, err := c.registry.barrier.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	defer c.registry.repos.alone(string(id))()
 	return c.stores.Repositories.DeleteRepository(ctx, id)
 }
@@ -518,20 +520,44 @@ func (c *Control) Settings(ctx context.Context, by domain.Caller) (domain.Settin
 	if err := c.serviceAdmin(ctx, by); err != nil {
 		return domain.Settings{}, err
 	}
-	return c.stores.Settings.Settings(ctx)
+	s, err := c.stores.Settings.Settings(ctx)
+	s.StorageMode = c.registry.mode(s)
+	return s, err
 }
 
-// SaveSettings changes the runtime settings. They work from the next request.
-func (c *Control) SaveSettings(ctx context.Context, by domain.Caller, s domain.Settings) error {
-	if err := c.serviceAdmin(ctx, by); err != nil {
-		return err
+// ChangeSettings replaces the runtime settings with what change makes of them,
+// one change at a time. They work from the next request.
+//
+// The storage mode changes while no push is under way, so that every blob is
+// where its mode wants it. It fails with ErrCollecting during a collection.
+func (c *Control) ChangeSettings(ctx context.Context, by domain.Caller, change func(domain.Settings) (domain.Settings, error)) (domain.Settings, error) {
+	c.settings.Lock()
+	defer c.settings.Unlock()
+	now, err := c.Settings(ctx, by)
+	if err != nil {
+		return now, err
 	}
-	if err := s.Check(); err != nil {
-		return err
+	next, err := change(now)
+	if err != nil {
+		return now, err
 	}
-	err := c.stores.Settings.SaveSettings(ctx, s)
-	if err == nil {
-		changed(by, "settings changed", "settings", s)
+	if err := next.Check(); err != nil {
+		return now, err
 	}
-	return err
+	if next.StorageMode != domain.StorageLocal && c.registry.Remote == nil {
+		return now, domain.Invalid("storage_mode", "%q needs object storage, which --s3-endpoint configures", next.StorageMode)
+	}
+	if now.StorageMode != next.StorageMode {
+		reopen, err := c.registry.barrier.close(ctx)
+		if err != nil {
+			return now, err
+		}
+		defer reopen()
+	}
+	if err := c.stores.Settings.SaveSettings(ctx, next); err != nil {
+		return now, err
+	}
+	c.registry.transfers.nudge()
+	changed(by, "settings changed", "settings", next)
+	return next, nil
 }

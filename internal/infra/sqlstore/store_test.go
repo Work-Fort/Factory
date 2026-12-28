@@ -52,6 +52,19 @@ func repo(t *testing.T, s *sqlstore.Store, slug, name string) domain.ImageReposi
 	return r
 }
 
+// addBlob pushes a blob.
+func addBlob(t *testing.T, s *sqlstore.Store, repo domain.ImageRepoID, b domain.Blob) error {
+	t.Helper()
+	u, err := s.CreateUpload(t.Context(), domain.Upload{RepoID: repo, Principal: "user:a"})
+	must(t, err)
+	if err := s.AdvanceUpload(t.Context(), u.ID, 0, b.Size); err != nil {
+		must(t, s.DeleteUpload(t.Context(), u.ID))
+		return err
+	}
+	u.Offset = b.Size
+	return s.FinishUpload(t.Context(), u, b.Digest)
+}
+
 func used(t *testing.T, s *sqlstore.Store, id domain.ImageRepoID) int64 {
 	t.Helper()
 	r, err := s.Repository(t.Context(), id)
@@ -216,7 +229,7 @@ func TestUploadsAndQuotas(t *testing.T) {
 		if n := used(t, s, r.ID); n != 60 {
 			t.Fatalf("%d bytes used", n)
 		}
-		want(t, s.AddBlob(ctx, r.ID, domain.Blob{Digest: digest("b"), Size: 41}), domain.ErrQuotaExceeded)
+		want(t, addBlob(t, s, r.ID, domain.Blob{Digest: digest("b"), Size: 41}), domain.ErrQuotaExceeded)
 
 		// Many at once can't get past the quota together.
 		var wg sync.WaitGroup
@@ -246,10 +259,10 @@ func TestManifests(t *testing.T) {
 		m := &domain.Manifest{Digest: digest("1"), MediaType: domain.MediaOCIManifest, Body: []byte(`{}`),
 			Blobs: []domain.Descriptor{{Digest: digest("a"), Size: 5}, {Digest: digest("a"), Size: 5}}, Annotations: map[string]string{"k": "v"}}
 		want(t, s.PutManifest(ctx, r.ID, m, "v1"), domain.ErrManifestBlobUnknown)
-		must(t, s.AddBlob(ctx, other.ID, domain.Blob{Digest: digest("a"), Size: 5}))
+		must(t, addBlob(t, s, other.ID, domain.Blob{Digest: digest("a"), Size: 5}))
 		want(t, s.PutManifest(ctx, r.ID, m, "v1"), domain.ErrManifestBlobUnknown) // another repository's doesn't count
-		must(t, s.AddBlob(ctx, r.ID, domain.Blob{Digest: digest("a"), Size: 5}))
-		must(t, s.AddBlob(ctx, r.ID, domain.Blob{Digest: digest("b"), Size: 7}))
+		must(t, addBlob(t, s, r.ID, domain.Blob{Digest: digest("a"), Size: 5}))
+		must(t, addBlob(t, s, r.ID, domain.Blob{Digest: digest("b"), Size: 7}))
 		for _, tag := range []string{"v1", "B", "a", "v1"} {
 			must(t, s.PutManifest(ctx, r.ID, m, tag))
 		}

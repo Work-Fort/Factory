@@ -22,7 +22,7 @@ func broken(dir, imp string) string {
 	own, isOwn := strings.CutPrefix(imp, module)
 	first, _, _ := strings.Cut(imp, "/")
 	thirdParty := !isOwn && strings.Contains(first, ".")
-	infrastructure := []string{"database/sql", "net/http", "os"}
+	infrastructure := []string{"C", "database/sql", "database/sql/driver", "net/http", "os"}
 	only := func(allowed ...string) string {
 		if isOwn && !slices.Contains(allowed, own) {
 			return "may not depend on " + own
@@ -102,7 +102,11 @@ func TestNothingGoesAroundThePorts(t *testing.T) {
 func TestTheBoundaryRulesRefuse(t *testing.T) {
 	for _, c := range [][2]string{
 		{"internal/domain", "net/http"},
+		{"internal/domain", "C"},
+		{"internal/domain", "database/sql/driver"},
 		{"internal/domain", module + "internal/app"},
+		{"internal/app", "C"},
+		{"internal/app", "database/sql/driver"},
 		{"internal/app", module + "internal/infra/sqlstore"},
 		{"internal/app", "github.com/go-jose/go-jose/v4"},
 		{"internal/config", module + "internal/infra/oidc"},

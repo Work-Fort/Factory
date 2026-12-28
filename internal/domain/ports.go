@@ -87,6 +87,9 @@ type SettingsReader interface {
 // SettingsStore also changes them.
 type SettingsStore interface {
 	SettingsReader
+	// SaveSettings also does what a new storage mode needs, in the same step. It
+	// queues blobs that object storage lacks for StorageDual, and refuses
+	// StorageS3 with ErrInUse while there are any.
 	SaveSettings(ctx context.Context, s Settings) error
 }
 
@@ -97,7 +100,9 @@ type UploadStore interface {
 	// AdvanceUpload moves the offset, or fails with ErrQuotaExceeded.
 	AdvanceUpload(ctx context.Context, id string, from, to int64) error
 	DeleteUpload(ctx context.Context, id string) error
-	// FinishUpload turns the upload into a blob of its repository.
+	// FinishUpload turns the upload into a blob of its repository, of a new
+	// generation. Its bytes must be durable. With StorageDual it queues the
+	// replication in the same step.
 	FinishUpload(ctx context.Context, u Upload, d Digest) error
 	// StaleUploads returns uploads that nothing has arrived for since before.
 	StaleUploads(ctx context.Context, before time.Time) ([]Upload, error)
@@ -106,10 +111,10 @@ type UploadStore interface {
 // BlobStore keeps which blobs a repository has.
 type BlobStore interface {
 	Blob(ctx context.Context, repo ImageRepoID, d Digest) (Blob, error)
-	// AddBlob records a mounted blob, or fails with ErrQuotaExceeded.
-	AddBlob(ctx context.Context, repo ImageRepoID, b Blob) error
+	// TouchBlob makes a blob count as pushed now.
+	TouchBlob(ctx context.Context, repo ImageRepoID, d Digest) error
 	// DeleteBlob refuses with ErrInUse while a manifest refers to it, or with
-	// ErrProtected if that manifest is protected.
+	// ErrProtected if that manifest is protected. It leaves a BlobRemoval.
 	DeleteBlob(ctx context.Context, repo ImageRepoID, d Digest) error
 	// UnusedBlobs returns blobs that no manifest refers to, last pushed before.
 	UnusedBlobs(ctx context.Context, repo ImageRepoID, before time.Time) ([]Blob, error)
@@ -170,7 +175,7 @@ type ImageStore interface {
 	Images(ctx context.Context, repo ImageRepoID, after *ImageCursor, limit int) ([]Image, error)
 }
 
-// BlobRemoval is a collected blob whose bytes may still be there.
+// BlobRemoval is a deleted blob whose bytes may still be there.
 type BlobRemoval struct {
 	BlobKey
 	Size int64
@@ -196,16 +201,49 @@ type BlobKey struct {
 	Digest      Digest
 }
 
+// Replication is a blob that object storage doesn't have yet.
+type Replication struct {
+	BlobKey
+	Size       int64
+	Generation int64
+	Attempts   int // that failed
+}
+
+// Backlog is what waits to be replicated.
+type Backlog struct {
+	Blobs  int64
+	Bytes  int64
+	Oldest time.Time // since when the first of them waits; zero without any
+}
+
+// ReplicationStore keeps which blobs are still to be copied to object storage.
+type ReplicationStore interface {
+	// StartStorage chooses first as the storage mode of a database that has none
+	// yet, and queues what StorageDual lacks in object storage. Blobs that were
+	// there before StorageS3 was chosen this way count as being there.
+	StartStorage(ctx context.Context, first StorageMode) (StorageMode, error)
+	// Replications returns up to limit that are due, the oldest first.
+	Replications(ctx context.Context, due time.Time, limit int) ([]Replication, error)
+	// MarkBlobReplicated fails with ErrFenced unless the blob is still there at
+	// that generation.
+	MarkBlobReplicated(ctx context.Context, key BlobKey, generation int64) error
+	// ReplicationFailed puts off the next attempt.
+	ReplicationFailed(ctx context.Context, r Replication, next time.Time, cause string) error
+	Backlog(ctx context.Context) (Backlog, error)
+}
+
 // UploadStaging holds the bytes of uploads until they are complete.
 type UploadStaging interface {
-	// Append writes r at offset, dropping whatever lay beyond it.
+	// Append writes r at offset, dropping whatever lay beyond it. It fails with
+	// fs.ErrNotExist, and reads nothing, if the bytes before that are gone.
 	Append(ctx context.Context, u Upload, r io.Reader) (int64, error)
 	Discard(ctx context.Context, u Upload) error
 }
 
 // BlobContent holds the bytes of blobs.
 type BlobContent interface {
-	// Commit moves a complete upload to key, or fails with ErrDigestMismatch.
+	// Commit moves a complete upload to key, or fails with ErrDigestMismatch. The
+	// bytes are durable then. It may be repeated.
 	Commit(ctx context.Context, u Upload, key BlobKey) error
 	Copy(ctx context.Context, from, to BlobKey) error
 	// Read returns a small blob, or fails with ErrTooLarge.
@@ -222,6 +260,33 @@ type BlobOpener interface {
 // BlobSigner signs links by which clients download from the storage directly.
 type BlobSigner interface {
 	SignedURL(ctx context.Context, key BlobKey, ttl time.Duration) (string, error)
+}
+
+// StagedBlob is a checked blob that nobody can read yet.
+type StagedBlob interface {
+	Publish() error // makes it durable at its key
+	Discard() error
+}
+
+// LocalContent is the local disk.
+type LocalContent interface {
+	BlobContent
+	BlobOpener // fails with fs.ErrNotExist, as Read and Copy do
+	// Stage writes r aside. It fails with ErrDigestMismatch unless r is all of
+	// the blob and nothing else.
+	Stage(ctx context.Context, key BlobKey, size int64, r io.Reader) (StagedBlob, error)
+	// Walk calls fn for each blob, with the time that its bytes were written.
+	Walk(ctx context.Context, fn func(key BlobKey, written time.Time) error) error
+}
+
+// RemoteContent is object storage.
+type RemoteContent interface {
+	BlobContent
+	BlobSigner
+	// Put stores size bytes of r. When it returns early, it sends no more.
+	Put(ctx context.Context, key BlobKey, size int64, r io.Reader) error
+	// Get fails with ErrNotFound if the object is not there.
+	Get(ctx context.Context, key BlobKey) (io.ReadCloser, error)
 }
 
 // TokenVerifier checks an OIDC token and names its bearer.

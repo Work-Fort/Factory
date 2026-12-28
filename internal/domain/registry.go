@@ -117,8 +117,22 @@ func (d Digest) Hash() hash.Hash {
 // Fits reports whether h, one of d.Hash that has read the content, matches d.
 func (d Digest) Fits(h hash.Hash) bool { return hex.EncodeToString(h.Sum(nil)) == d.Hex() }
 
+// StorageMode says where the bytes of blobs are kept.
+type StorageMode string
+
+// The storage modes.
+const (
+	StorageLocal StorageMode = "local" // on the local disk
+	StorageS3    StorageMode = "s3"    // in object storage only
+	StorageDual  StorageMode = "dual"  // on the local disk first, and then in object storage too
+)
+
 // Settings are the runtime settings, kept in the database.
 type Settings struct {
+	StorageMode            StorageMode // "": not chosen yet
+	ReplicationConcurrency int
+	HydrationConcurrency   int
+	ReplicationStallAge    time.Duration
 	MaxManifestBytes       int64
 	MaxBlobBytes           int64
 	RepositoryQuotaBytes   int64 // 0: no limit of its own
@@ -136,6 +150,7 @@ const gib = 1 << 30
 // DefaultSettings are those of a new database.
 func DefaultSettings() Settings {
 	return Settings{
+		ReplicationConcurrency: 4, HydrationConcurrency: 4, ReplicationStallAge: 30 * time.Minute,
 		MaxManifestBytes: 4 << 20, MaxBlobBytes: 10 * gib,
 		NamespaceQuotaBytes: 100 * gib, GlobalQuotaBytes: 500 * gib, MaxConcurrentTransfers: 64,
 		TokenTTL: 5 * time.Minute, SignedURLTTL: 5 * time.Minute,
@@ -143,10 +158,20 @@ func DefaultSettings() Settings {
 	}
 }
 
+const maxConcurrency = 32
+
 // Check refuses settings that would break the service or its limits.
 func (s Settings) Check() error {
 	bad := func(what string) error { return fmt.Errorf("%w setting: %s", ErrInvalid, what) }
 	switch {
+	case s.StorageMode != StorageLocal && s.StorageMode != StorageS3 && s.StorageMode != StorageDual:
+		return bad(`storage_mode must be "local", "s3" or "dual"`)
+	case s.ReplicationConcurrency < 1 || s.ReplicationConcurrency > maxConcurrency:
+		return bad("replication_concurrency must be between 1 and 32")
+	case s.HydrationConcurrency < 1 || s.HydrationConcurrency > maxConcurrency:
+		return bad("hydration_concurrency must be between 1 and 32")
+	case s.ReplicationStallAge < time.Minute:
+		return bad("replication_stall_age_seconds must be at least a minute")
 	case s.MaxManifestBytes < 1<<10 || s.MaxManifestBytes > 32<<20:
 		return bad("max_manifest_bytes must be between 1 KiB and 32 MiB")
 	case s.MaxBlobBytes < 1:

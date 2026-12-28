@@ -102,17 +102,23 @@ type settingsJSON struct {
 	SignedURLTTLSeconds    int64 `json:"signed_url_ttl_seconds"`
 	UploadTTLSeconds       int64 `json:"upload_ttl_seconds"`
 	GCGraceSeconds         int64 `json:"gc_grace_seconds"`
+
+	StorageMode                string `json:"storage_mode"`
+	ReplicationConcurrency     int    `json:"replication_concurrency"`
+	HydrationConcurrency       int    `json:"hydration_concurrency"`
+	ReplicationStallAgeSeconds int64  `json:"replication_stall_age_seconds"`
 }
 
 func toSettings(s domain.Settings) settingsJSON {
 	seconds := func(d time.Duration) int64 { return int64(d / time.Second) }
 	return settingsJSON{s.MaxManifestBytes, s.MaxBlobBytes, s.RepositoryQuotaBytes, s.NamespaceQuotaBytes, s.GlobalQuotaBytes,
-		s.MaxConcurrentTransfers, seconds(s.TokenTTL), seconds(s.SignedURLTTL), seconds(s.UploadTTL), seconds(s.GCGrace)}
+		s.MaxConcurrentTransfers, seconds(s.TokenTTL), seconds(s.SignedURLTTL), seconds(s.UploadTTL), seconds(s.GCGrace),
+		string(s.StorageMode), s.ReplicationConcurrency, s.HydrationConcurrency, seconds(s.ReplicationStallAge)}
 }
 
 func (s settingsJSON) settings() (domain.Settings, error) {
 	const longest = 10 * 365 * 24 * 60 * 60 // so that no duration overflows
-	for _, n := range []int64{s.TokenTTLSeconds, s.SignedURLTTLSeconds, s.UploadTTLSeconds, s.GCGraceSeconds} {
+	for _, n := range []int64{s.TokenTTLSeconds, s.SignedURLTTLSeconds, s.UploadTTLSeconds, s.GCGraceSeconds, s.ReplicationStallAgeSeconds} {
 		if n < 0 || n > longest {
 			return domain.Settings{}, fmt.Errorf("%w setting: a duration is out of range", domain.ErrInvalid)
 		}
@@ -121,7 +127,9 @@ func (s settingsJSON) settings() (domain.Settings, error) {
 	return domain.Settings{MaxManifestBytes: s.MaxManifestBytes, MaxBlobBytes: s.MaxBlobBytes,
 		RepositoryQuotaBytes: s.RepositoryQuotaBytes, NamespaceQuotaBytes: s.NamespaceQuotaBytes, GlobalQuotaBytes: s.GlobalQuotaBytes,
 		MaxConcurrentTransfers: s.MaxConcurrentTransfers, TokenTTL: d(s.TokenTTLSeconds), SignedURLTTL: d(s.SignedURLTTLSeconds),
-		UploadTTL: d(s.UploadTTLSeconds), GCGrace: d(s.GCGraceSeconds)}, nil
+		UploadTTL: d(s.UploadTTLSeconds), GCGrace: d(s.GCGraceSeconds),
+		StorageMode: domain.StorageMode(s.StorageMode), ReplicationConcurrency: s.ReplicationConcurrency,
+		HydrationConcurrency: s.HydrationConcurrency, ReplicationStallAge: d(s.ReplicationStallAgeSeconds)}, nil
 }
 
 // answer is what a control operation returns: a status, and a body unless nil.
@@ -161,6 +169,10 @@ func decode(r *http.Request, v any) error {
 	if err != nil {
 		return err
 	}
+	return decodeBody(body, v)
+}
+
+func decodeBody(body []byte, v any) error {
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
@@ -345,18 +357,17 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 	})
 	// A setting that is left out stays as it is.
 	handle("PATCH /api/v1/settings", func(r *http.Request, by domain.Caller) (answer, error) {
-		now, err := c.Settings(r.Context(), by)
+		body, err := readBody(r)
 		if err != nil {
 			return answer{}, err
 		}
-		in := toSettings(now)
-		if err := decode(r, &in); err != nil {
-			return answer{}, err
-		}
-		next, err := in.settings()
-		if err != nil {
-			return answer{}, err
-		}
-		return answer{http.StatusOK, in}, c.SaveSettings(r.Context(), by, next)
+		s, err := c.ChangeSettings(r.Context(), by, func(now domain.Settings) (domain.Settings, error) {
+			in := toSettings(now)
+			if err := decodeBody(body, &in); err != nil {
+				return now, err
+			}
+			return in.settings()
+		})
+		return answer{http.StatusOK, toSettings(s)}, err
 	})
 }
