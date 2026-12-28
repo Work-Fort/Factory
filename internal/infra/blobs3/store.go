@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package blobs3 keeps blobs in an S3-compatible object store, from which
+// clients download them directly by signed links.
+package blobs3
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
+
+	"github.com/Work-Fort/Factory/internal/domain"
+)
+
+// Config says where the bucket is.
+type Config struct {
+	Endpoint       string // https://host[:port]
+	PublicEndpoint string // for signed links, when clients reach it elsewhere
+	Region         string
+	Bucket         string
+	Prefix         string
+	AccessKeyID    string
+	SecretKey      string
+	PathStyle      bool
+}
+
+// Staging holds uploads until they are complete.
+type Staging interface {
+	domain.UploadStaging
+	// OpenVerified opens a complete upload whose content has the digest d.
+	OpenVerified(ctx context.Context, u domain.Upload, d domain.Digest) (*os.File, error)
+	DeleteRepository(ctx context.Context, ns domain.NamespaceID, repo domain.ImageRepoID) error
+}
+
+// Store implements the content ports on a bucket.
+type Store struct {
+	cfg     Config
+	staging Staging
+	client  *minio.Client
+	signer  *minio.Client
+}
+
+var (
+	_ domain.BlobContent = (*Store)(nil)
+	_ domain.BlobSigner  = (*Store)(nil)
+)
+
+// New returns a Store. It doesn't connect yet.
+func New(cfg Config, staging Staging) (*Store, error) {
+	if cfg.PublicEndpoint == "" {
+		cfg.PublicEndpoint = cfg.Endpoint
+	}
+	client, err := connect(cfg, cfg.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := connect(cfg, cfg.PublicEndpoint)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{cfg, staging, client, signer}, nil
+}
+
+func connect(cfg Config, endpoint string) (*minio.Client, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" || strings.Trim(u.Path, "/") != "" {
+		return nil, fmt.Errorf("object storage endpoint %q must be a URL without a path", endpoint)
+	}
+	lookup := minio.BucketLookupAuto
+	if cfg.PathStyle {
+		lookup = minio.BucketLookupPath
+	}
+	return minio.New(u.Host, &minio.Options{
+		Creds:        credentials.NewStaticV4(cfg.AccessKeyID, cfg.SecretKey, ""),
+		Secure:       u.Scheme == "https",
+		Region:       cfg.Region, // given, so that signing never asks the network
+		BucketLookup: lookup,
+	})
+}
+
+func (s *Store) dir(ns domain.NamespaceID, repo domain.ImageRepoID) (string, error) {
+	if ns == "" || repo == "" {
+		return "", fmt.Errorf("%w storage ID", domain.ErrInvalid) // or a prefix would match too much
+	}
+	return s.cfg.Prefix + "blobs/" + string(ns) + "/" + string(repo) + "/", nil
+}
+
+func (s *Store) object(k domain.BlobKey) (string, error) {
+	d, err := domain.ParseDigest(string(k.Digest))
+	if err != nil {
+		return "", err
+	}
+	dir, err := s.dir(k.NamespaceID, k.RepoID)
+	return dir + "sha256/" + d.Hex(), err
+}
+
+// Commit implements domain.BlobContent.
+func (s *Store) Commit(ctx context.Context, u domain.Upload, key domain.BlobKey) error {
+	name, err := s.object(key)
+	if err != nil {
+		return err
+	}
+	f, err := s.staging.OpenVerified(ctx, u, key.Digest)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.PutObject(ctx, s.cfg.Bucket, name, f, u.Offset, minio.PutObjectOptions{ContentType: "application/octet-stream"})
+	if err := errors.Join(err, f.Close()); err != nil {
+		return fmt.Errorf("store blob: %w", err)
+	}
+	return s.staging.Discard(ctx, u)
+}
+
+// Copy implements domain.BlobContent. The object store copies by itself.
+func (s *Store) Copy(ctx context.Context, from, to domain.BlobKey) error {
+	source, err := s.object(from)
+	if err != nil {
+		return err
+	}
+	target, err := s.object(to)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.ComposeObject(ctx, minio.CopyDestOptions{Bucket: s.cfg.Bucket, Object: target},
+		minio.CopySrcOptions{Bucket: s.cfg.Bucket, Object: source})
+	return err
+}
+
+// Delete implements domain.BlobContent.
+func (s *Store) Delete(ctx context.Context, key domain.BlobKey) error {
+	name, err := s.object(key)
+	if err != nil {
+		return err
+	}
+	return s.client.RemoveObject(ctx, s.cfg.Bucket, name, minio.RemoveObjectOptions{})
+}
+
+// DeleteRepository implements domain.BlobContent.
+func (s *Store) DeleteRepository(ctx context.Context, ns domain.NamespaceID, repo domain.ImageRepoID) error {
+	dir, err := s.dir(ns, repo)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx) // ends the listing when returning early
+	defer cancel()
+	for o := range s.client.ListObjects(ctx, s.cfg.Bucket, minio.ListObjectsOptions{Prefix: dir, Recursive: true}) {
+		if o.Err != nil {
+			return o.Err
+		}
+		if err := s.client.RemoveObject(ctx, s.cfg.Bucket, o.Key, minio.RemoveObjectOptions{}); err != nil {
+			return err
+		}
+	}
+	return s.staging.DeleteRepository(ctx, ns, repo)
+}
+
+// SignedURL implements domain.BlobSigner.
+func (s *Store) SignedURL(ctx context.Context, key domain.BlobKey, ttl time.Duration) (string, error) {
+	name, err := s.object(key)
+	if err != nil {
+		return "", err
+	}
+	u, err := s.signer.PresignedGetObject(ctx, s.cfg.Bucket, name, ttl, nil)
+	if err != nil {
+		return "", err
+	}
+	return u.String(), nil
+}
