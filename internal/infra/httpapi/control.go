@@ -3,31 +3,45 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"time"
+
+	factoryv1 "github.com/Work-Fort/Proto/gen/go/workfort/factory/v1"
 
 	"github.com/Work-Fort/Factory/internal/domain"
 )
 
 const maxControlBody = 64 << 10
 
+// namespaceJSON and repositoryJSON are the messages of the contract, with the
+// quota and use added.
 type namespaceJSON struct {
 	FactoryID   domain.FactoryID   `json:"factory_id"`
 	NamespaceID domain.NamespaceID `json:"namespace_id"`
 	Slug        string             `json:"slug"`
 	ProjectID   string             `json:"project_id,omitempty"`
-	QuotaBytes  int64              `json:"quota_bytes"`
-	UsedBytes   int64              `json:"used_bytes"`
-	CreatedAt   time.Time          `json:"created_at"`
+	*namespaceUse
+}
+
+// namespaceUse is missing for who only reads repositories in the namespace.
+// The quota and use are not in the contract.
+type namespaceUse struct {
+	QuotaBytes int64     `json:"quota_bytes"`
+	UsedBytes  int64     `json:"used_bytes"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 func toNamespace(n domain.Namespace) namespaceJSON {
-	return namespaceJSON{n.FactoryID, n.ID, n.Slug, n.ProjectID, n.QuotaBytes, n.UsedBytes, n.CreatedAt}
+	out := namespaceJSON{n.FactoryID, n.ID, n.Slug, n.ProjectID, nil}
+	if !n.CreatedAt.IsZero() {
+		out.namespaceUse = &namespaceUse{n.QuotaBytes, n.UsedBytes, n.CreatedAt}
+	}
+	return out
 }
 
 type repositoryJSON struct {
@@ -124,8 +138,18 @@ func list[T, J any](name string, items []T, to func(T) J) answer {
 	return answer{http.StatusOK, map[string]any{name: out}}
 }
 
-// read decodes a JSON body. Asking for the content type keeps web pages of
-// other origins from sending one without a preflight.
+// listPage is a page of a list of the contract.
+func listPage[T, J any](factory domain.FactoryID, name string, items []T, next string, to func(T) J) answer {
+	a := list(name, items, to)
+	body := a.body.(map[string]any)
+	body["factory_id"] = factory
+	if next != "" {
+		body["next_page_token"] = next
+	}
+	return a
+}
+
+// read decodes a JSON body of a route that the contract doesn't have.
 func read[T any](r *http.Request) (T, error) {
 	var v T
 	err := decode(r, &v)
@@ -133,22 +157,23 @@ func read[T any](r *http.Request) (T, error) {
 }
 
 func decode(r *http.Request, v any) error {
-	if kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || kind != "application/json" {
-		return fmt.Errorf("%w: the body must be application/json", domain.ErrInvalid)
+	body, err := readBody(r)
+	if err != nil {
+		return err
 	}
-	d := json.NewDecoder(r.Body)
+	d := json.NewDecoder(bytes.NewReader(body))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
-		var large *http.MaxBytesError
-		if errors.As(err, &large) {
-			return fmt.Errorf("the body is %w", domain.ErrTooLarge)
-		}
 		return fmt.Errorf("%w body: %v", domain.ErrInvalid, err)
 	}
 	if _, err := d.Token(); !errors.Is(err, io.EOF) {
 		return fmt.Errorf("%w body: more than one value", domain.ErrInvalid)
 	}
 	return nil
+}
+
+type quotaJSON struct {
+	QuotaBytes int64 `json:"quota_bytes"`
 }
 
 func (l *listener) controlRoutes(mux *http.ServeMux) {
@@ -161,14 +186,7 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 				a, err = run(r, caller)
 			}
 			if err != nil {
-				code, msg := statusOf(r, err)
-				switch code {
-				case http.StatusUnauthorized:
-					w.Header().Set("WWW-Authenticate", "Bearer")
-				case http.StatusServiceUnavailable:
-					w.Header().Set("Retry-After", "1")
-				}
-				writeError(w, code, msg)
+				refuseControl(w, r, err)
 				return
 			}
 			if a.body == nil {
@@ -181,26 +199,34 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 	nsID := func(r *http.Request) domain.NamespaceID { return domain.NamespaceID(r.PathValue("id")) }
 	repoID := func(r *http.Request) domain.ImageRepoID { return domain.ImageRepoID(r.PathValue("id")) }
 	c := l.Control
+	l.retentionRoutes(handle)
 
 	handle("GET /api/v1/instance", func(*http.Request, domain.Caller) (answer, error) {
 		return answer{http.StatusOK, map[string]any{"factory_id": l.FactoryID, "version": l.Version, "registry_service": l.Service}}, nil
 	})
 
 	handle("GET /api/v1/namespaces", func(r *http.Request, by domain.Caller) (answer, error) {
-		found, err := c.Namespaces(r.Context(), by)
-		return list("namespaces", found, toNamespace), err
-	})
-	handle("POST /api/v1/namespaces", func(r *http.Request, by domain.Caller) (answer, error) {
-		in, err := read[struct {
-			Slug           string `json:"slug"`
-			ProjectID      string `json:"project_id"`
-			QuotaBytes     int64  `json:"quota_bytes"`
-			IdempotencyKey string `json:"idempotency_key"`
-		}](r)
+		page, err := pageOf(r)
 		if err != nil {
 			return answer{}, err
 		}
-		n, err := c.CreateNamespace(r.Context(), by, domain.Namespace{Slug: in.Slug, ProjectID: in.ProjectID, QuotaBytes: in.QuotaBytes}, in.IdempotencyKey)
+		found, next, err := c.Namespaces(r.Context(), by, page)
+		return listPage(l.FactoryID, "namespaces", found, next, toNamespace), err
+	})
+	handle("POST /api/v1/namespaces", func(r *http.Request, by domain.Caller) (answer, error) {
+		var in factoryv1.CreateNamespaceRequest
+		body, err := readMessage(r, &in)
+		if err != nil {
+			return answer{}, err
+		}
+		if in.ProjectId != nil && *in.ProjectId == "" {
+			return answer{}, domain.Invalid("project_id", "leave it out for a namespace without a project")
+		}
+		more, err := extras[quotaJSON](body)
+		if err != nil {
+			return answer{}, err
+		}
+		n, err := c.CreateNamespace(r.Context(), by, domain.Namespace{Slug: in.Slug, ProjectID: in.GetProjectId(), QuotaBytes: more.QuotaBytes}, in.IdempotencyKey)
 		return answer{http.StatusCreated, toNamespace(n)}, err
 	})
 	handle("GET /api/v1/namespaces/{id}", func(r *http.Request, by domain.Caller) (answer, error) {
@@ -223,19 +249,24 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 	})
 
 	handle("GET /api/v1/namespaces/{id}/repositories", func(r *http.Request, by domain.Caller) (answer, error) {
-		found, err := c.Repositories(r.Context(), by, nsID(r))
-		return list("repositories", found, toRepository), err
-	})
-	handle("POST /api/v1/namespaces/{id}/repositories", func(r *http.Request, by domain.Caller) (answer, error) {
-		in, err := read[struct {
-			Name           string `json:"name"`
-			QuotaBytes     int64  `json:"quota_bytes"`
-			IdempotencyKey string `json:"idempotency_key"`
-		}](r)
+		page, err := pageOf(r)
 		if err != nil {
 			return answer{}, err
 		}
-		repo, err := c.CreateRepository(r.Context(), by, domain.ImageRepository{NamespaceID: nsID(r), Name: in.Name, QuotaBytes: in.QuotaBytes}, in.IdempotencyKey)
+		found, next, err := c.Repositories(r.Context(), by, nsID(r), page)
+		return listPage(l.FactoryID, "repositories", found, next, toRepository), err
+	})
+	handle("POST /api/v1/namespaces/{id}/repositories", func(r *http.Request, by domain.Caller) (answer, error) {
+		var in factoryv1.CreateImageRepositoryRequest
+		body, err := readMessage(r, &in)
+		if err != nil {
+			return answer{}, err
+		}
+		more, err := extras[quotaJSON](body)
+		if err != nil {
+			return answer{}, err
+		}
+		repo, err := c.CreateRepository(r.Context(), by, domain.ImageRepository{NamespaceID: nsID(r), Name: in.Name, QuotaBytes: more.QuotaBytes}, in.IdempotencyKey)
 		return answer{http.StatusCreated, toRepository(repo)}, err
 	})
 	handle("GET /api/v1/repositories/{id}", func(r *http.Request, by domain.Caller) (answer, error) {

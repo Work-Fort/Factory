@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package app
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Work-Fort/Factory/internal/domain"
+)
+
+// Page says which part of a list is asked for.
+type Page struct {
+	Size  int    // 0: the usual
+	Token string // "": the first
+}
+
+const (
+	usualPage = 50
+	maxPage   = 200
+)
+
+func (p Page) limit() (int, error) {
+	switch {
+	case p.Size < 0:
+		return 0, domain.Invalid("page_size", "want 1 to %d", maxPage)
+	case p.Size == 0:
+		return usualPage, nil
+	}
+	return min(p.Size, maxPage), nil
+}
+
+// pages makes page tokens: the place where a page ended, signed together with
+// the caller and the path it is for. A token gives no access.
+type pages struct{ key []byte }
+
+func (p pages) sign(by domain.Caller, path, place string) []byte {
+	body, _ := json.Marshal([]string{by.String(), path, place}) // strings always encode
+	mac := hmac.New(sha256.New, p.key)
+	_, _ = mac.Write(body) // never fails
+	return mac.Sum(nil)
+}
+
+func (p pages) token(by domain.Caller, path, place string) string {
+	return base64.RawURLEncoding.EncodeToString(append(p.sign(by, path, place), place...))
+}
+
+func (p pages) place(by domain.Caller, path, token string) (string, error) {
+	if token == "" {
+		return "", nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(raw) <= sha256.Size || !hmac.Equal(raw[:sha256.Size], p.sign(by, path, string(raw[sha256.Size:]))) {
+		return "", domain.Invalid("page_token", "it is not from the previous page of this list")
+	}
+	return string(raw[sha256.Size:]), nil
+}
+
+// cut returns the page of items, ordered by their unique names.
+func cut[T any](p pages, by domain.Caller, path string, page Page, items []T, name func(T) string) ([]T, string, error) {
+	limit, err := page.limit()
+	if err != nil {
+		return nil, "", err
+	}
+	after, err := p.place(by, path, page.Token)
+	if err != nil {
+		return nil, "", err
+	}
+	items = slices.DeleteFunc(items, func(v T) bool { return name(v) <= after })
+	slices.SortFunc(items, func(a, b T) int { return strings.Compare(name(a), name(b)) })
+	if len(items) <= limit {
+		return items, "", nil
+	}
+	return items[:limit], p.token(by, path, name(items[limit-1])), nil
+}
+
+const maxIdempotencyKey = 128
+
+func idempotency(by domain.Caller, route, key string) (domain.Idempotency, error) {
+	if key == "" || utf8.RuneCountInString(key) > maxIdempotencyKey || strings.ContainsRune(key, 0) {
+		return domain.Idempotency{}, domain.Invalid("idempotency_key", "want 1 to %d characters", maxIdempotencyKey)
+	}
+	return domain.Idempotency{Caller: by.String(), Route: route, Key: key}, nil
+}
+
+func checkRevision(expected int64) error {
+	if expected <= 0 {
+		return domain.Invalid("expected_revision", "want the revision that the change is based on, above 0")
+	}
+	return nil
+}
+
+// maxConfig is the largest image config that is read.
+const maxConfig = 4 << 20
+
+// readConfig says what m's config tells, or nil if m is no image or its config
+// can't be read now.
+func (r *Registry) readConfig(ctx context.Context, repo domain.ImageRepository, m *domain.Manifest) *domain.ImageConfig {
+	if !m.IsImage() {
+		return nil
+	}
+	// By the repository's own record: a manifest may name what it doesn't have.
+	b, err := r.Blobs.Blob(ctx, repo.ID, m.Blobs[0].Digest)
+	if err != nil {
+		return nil
+	}
+	if b.Size > maxConfig {
+		return &domain.ImageConfig{}
+	}
+	body, err := r.Content.Read(ctx, domain.BlobKey{NamespaceID: repo.NamespaceID, RepoID: repo.ID, Digest: b.Digest}, maxConfig)
+	if err != nil {
+		slog.Warn("could not read an image config", "image_repo_id", repo.ID, "digest", b.Digest, "err", err)
+		return nil
+	}
+	return domain.ParseConfig(body)
+}
+
+// describe adds the platform of a single image.
+func (c *Control) describe(ctx context.Context, r domain.ImageRepository, i domain.Image) domain.Image {
+	if !i.IsImage() {
+		return i
+	}
+	if i.Config == nil {
+		i.Config = c.registry.readConfig(ctx, r, i.Manifest)
+	}
+	p := domain.Platform{Digest: i.Digest, MediaType: i.MediaType, Size: i.Size}
+	if i.Config != nil {
+		p.PlatformSpec = i.Config.PlatformSpec
+	}
+	i.Platforms = []domain.Platform{p}
+	return i
+}
+
+// Images lists the images of a repository, the last pushed first.
+func (c *Control) Images(ctx context.Context, by domain.Caller, id domain.ImageRepoID, page Page) (domain.ImageRepository, []domain.Image, string, error) {
+	r, err := c.Repository(ctx, by, id)
+	if err != nil {
+		return r, nil, "", err
+	}
+	limit, err := page.limit()
+	if err != nil {
+		return r, nil, "", err
+	}
+	path := "images/" + string(id)
+	place, err := c.pages.place(by, path, page.Token)
+	if err != nil {
+		return r, nil, "", err
+	}
+	var after *domain.ImageCursor
+	if ms, digest, ok := strings.Cut(place, "|"); ok {
+		n, err := strconv.ParseInt(ms, 10, 64)
+		if err != nil {
+			return r, nil, "", err
+		}
+		after = &domain.ImageCursor{CreatedAt: time.UnixMilli(n), Digest: domain.Digest(digest)}
+	}
+	found, err := c.stores.Images.Images(ctx, id, after, limit+1) // one more, to see if there are more
+	if err != nil {
+		return r, nil, "", err
+	}
+	next := ""
+	if len(found) > limit {
+		found = found[:limit]
+		last := found[limit-1]
+		next = c.pages.token(by, path, strconv.FormatInt(last.CreatedAt.UnixMilli(), 10)+"|"+string(last.Digest))
+	}
+	for i := range found {
+		found[i] = c.describe(ctx, r, found[i])
+	}
+	return r, found, next, nil
+}
+
+// Image returns one manifest or index of a repository.
+func (c *Control) Image(ctx context.Context, by domain.Caller, id domain.ImageRepoID, digest string) (domain.ImageRepository, domain.Image, error) {
+	r, err := c.Repository(ctx, by, id)
+	if err != nil {
+		return r, domain.Image{}, err
+	}
+	d, err := domain.ParseDigest(digest)
+	if err != nil {
+		return r, domain.Image{}, domain.Invalid("digest", "want a digest, not a tag")
+	}
+	i, err := c.stores.Images.Image(ctx, id, d)
+	if errors.Is(err, domain.ErrNotFound) {
+		err = domain.ErrManifestNotFound
+	}
+	if err != nil {
+		return r, i, err
+	}
+	return r, c.describe(ctx, r, i), nil
+}
+
+// Pins lists the pins of a repository by name.
+func (c *Control) Pins(ctx context.Context, by domain.Caller, id domain.ImageRepoID, page Page) (domain.ImageRepository, []domain.Pin, string, error) {
+	r, err := c.Repository(ctx, by, id)
+	if err != nil {
+		return r, nil, "", err
+	}
+	every, err := c.stores.Pins.Pins(ctx, id)
+	if err != nil {
+		return r, nil, "", err
+	}
+	out, next, err := cut(c.pages, by, "pins/"+string(id), page, every, func(p domain.Pin) string { return p.Name })
+	return r, out, next, err
+}
+
+// CreatePin pins an image under a new name.
+func (c *Control) CreatePin(ctx context.Context, by domain.Caller, p domain.Pin, key string) (domain.ImageRepository, domain.Pin, error) {
+	r, err := c.manageRepository(ctx, by, p.RepoID)
+	if err != nil {
+		return r, p, err
+	}
+	if err := p.Check(); err != nil {
+		return r, p, err
+	}
+	idem, err := idempotency(by, "repositories/"+string(p.RepoID)+"/pins", key)
+	if err != nil {
+		return r, p, err
+	}
+	leave, err := c.registry.barrier.enter(ctx)
+	if err != nil {
+		return r, p, err
+	}
+	defer leave()
+	p.UpdatedBy = by.String()
+	p, err = c.stores.Pins.CreatePin(ctx, p, idem)
+	if err == nil {
+		changed(by, "pin created", "image_repo_id", p.RepoID, "pin", p.Name, "digest", p.Digest, "kind", p.Kind, "revision", p.Revision)
+	}
+	return r, p, err
+}
+
+// UpdatePin replaces what a pin says, if it is still at the expected revision.
+func (c *Control) UpdatePin(ctx context.Context, by domain.Caller, p domain.Pin, expected int64) (domain.ImageRepository, domain.Pin, error) {
+	r, err := c.manageRepository(ctx, by, p.RepoID)
+	if err != nil {
+		return r, p, err
+	}
+	if err := p.Check(); err != nil {
+		return r, p, err
+	}
+	if err := checkRevision(expected); err != nil {
+		return r, p, err
+	}
+	leave, err := c.registry.barrier.enter(ctx)
+	if err != nil {
+		return r, p, err
+	}
+	defer leave()
+	p.UpdatedBy = by.String()
+	p, err = c.stores.Pins.UpdatePin(ctx, p, expected)
+	if err == nil {
+		changed(by, "pin updated", "image_repo_id", p.RepoID, "pin", p.Name, "digest", p.Digest, "kind", p.Kind, "revision", p.Revision)
+	}
+	return r, p, err
+}
+
+// DeletePin deletes a pin, if it is still at the expected revision.
+func (c *Control) DeletePin(ctx context.Context, by domain.Caller, id domain.ImageRepoID, name string, expected int64) (domain.ImageRepository, error) {
+	r, err := c.manageRepository(ctx, by, id)
+	if err != nil {
+		return r, err
+	}
+	if err := checkRevision(expected); err != nil {
+		return r, err
+	}
+	leave, err := c.registry.barrier.enter(ctx)
+	if err != nil {
+		return r, err
+	}
+	defer leave()
+	err = c.stores.Pins.DeletePin(ctx, id, name, expected)
+	if err == nil {
+		changed(by, "pin deleted", "image_repo_id", id, "pin", name, "revision", expected)
+	}
+	return r, err
+}
+
+// TagPolicy says which tags of a repository are immutable.
+func (c *Control) TagPolicy(ctx context.Context, by domain.Caller, id domain.ImageRepoID) (domain.ImageRepository, domain.TagPolicy, error) {
+	r, err := c.Repository(ctx, by, id)
+	if err != nil {
+		return r, domain.TagPolicy{}, err
+	}
+	p, err := c.stores.Policies.TagPolicy(ctx, id)
+	return r, p, err
+}
+
+// SetTagPolicy replaces the patterns, if they are still at the expected
+// revision. It works on the tags that are there at once.
+func (c *Control) SetTagPolicy(ctx context.Context, by domain.Caller, id domain.ImageRepoID, patterns []string, expected int64) (domain.ImageRepository, domain.TagPolicy, error) {
+	r, err := c.manageRepository(ctx, by, id)
+	if err != nil {
+		return r, domain.TagPolicy{}, err
+	}
+	if err := domain.CheckPatterns(patterns); err != nil {
+		return r, domain.TagPolicy{}, err
+	}
+	if err := checkRevision(expected); err != nil {
+		return r, domain.TagPolicy{}, err
+	}
+	leave, err := c.registry.barrier.enter(ctx)
+	if err != nil {
+		return r, domain.TagPolicy{}, err
+	}
+	defer leave()
+	p, err := c.stores.Policies.SetTagPolicy(ctx, id, patterns, expected)
+	if err == nil {
+		changed(by, "tag policy changed", "image_repo_id", id, "patterns", patterns, "revision", p.Revision)
+	}
+	return r, p, err
+}
+
+// GCMode says whether a collection deletes. Its zero value is no mode.
+type GCMode int
+
+// The modes.
+const (
+	GCDryRun GCMode = iota + 1 // only counts
+	GCSweep                    // deletes
+)
+
+// Collection is the result of a garbage collection.
+type Collection struct {
+	Found   domain.Garbage
+	Deleted domain.Garbage // only manifests and blobs
+	Paused  time.Duration  // how long changes were held back
+}
+
+// CollectAll collects the garbage of all repositories.
+func (c *Control) CollectAll(ctx context.Context, by domain.Caller, mode GCMode) (Collection, error) {
+	rights, err := c.auth.Of(ctx, by.Principal)
+	if err != nil {
+		return Collection{}, err
+	}
+	if !rights.onService(domain.CapGC) {
+		return Collection{}, fmt.Errorf("%w: this needs %s on the service", domain.ErrForbidden, domain.CapGC)
+	}
+	if mode != GCDryRun && mode != GCSweep {
+		return Collection{}, domain.ErrInvalidGCMode
+	}
+	out, err := c.registry.collectAll(ctx, mode == GCSweep)
+	if err == nil {
+		changed(by, "all garbage collected", "sweep", mode == GCSweep, "manifests", out.Deleted.Manifests, "blobs", out.Deleted.Blobs,
+			"bytes", out.Deleted.ManifestBytes+out.Deleted.BlobBytes, "paused", out.Paused.String())
+	}
+	return out, err
+}
+
+// collectAll marks and sweeps with all changes held back. The records go in one
+// step, so a run that is cut off leaves no half of it and no marks. The bytes
+// follow; what can't be deleted now, Tidy tries again.
+func (r *Registry) collectAll(ctx context.Context, sweep bool) (out Collection, err error) {
+	set, err := r.Settings.Settings(ctx)
+	if err != nil {
+		return out, err
+	}
+	start := time.Now()
+	reopen, err := r.barrier.close(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer func() {
+		reopen()
+		out.Paused = time.Since(start)
+	}()
+	if out.Found, err = r.Trash.Garbage(ctx, r.now().Add(-set.GCGrace), sweep); err != nil || !sweep {
+		return out, err
+	}
+	out.Deleted.Manifests, out.Deleted.ManifestBytes = out.Found.Manifests, out.Found.ManifestBytes
+	// The records are gone, so it goes on also when the caller doesn't wait.
+	ctx = context.WithoutCancel(ctx)
+	removals, err := r.Trash.BlobRemovals(ctx)
+	if err != nil {
+		return out, err
+	}
+	for _, b := range removals {
+		if err := r.removeBlob(ctx, b.BlobKey); err != nil {
+			slog.Warn("the content of a collected blob is still there", "image_repo_id", b.RepoID, "digest", b.Digest, "err", err)
+			continue
+		}
+		out.Deleted.Blobs++
+		out.Deleted.BlobBytes += b.Size
+	}
+	return out, nil
+}
+
+func (r *Registry) removeBlob(ctx context.Context, key domain.BlobKey) error {
+	defer r.repos.alone(string(key.RepoID))()
+	// Read with the lock: it may have been pushed again since it was listed.
+	pending, err := r.Trash.BlobRemovalPending(ctx, key)
+	if err != nil || !pending {
+		return err
+	}
+	if err := r.Content.Delete(ctx, key); err != nil {
+		return err
+	}
+	return r.Trash.BlobRemovalDone(ctx, key)
+}
+
+// finishBlobRemovals deletes the bytes that a collection left behind.
+func (r *Registry) finishBlobRemovals(ctx context.Context) error {
+	removals, err := r.Trash.BlobRemovals(ctx)
+	if err != nil {
+		return err
+	}
+	for _, b := range removals {
+		if err := r.removeBlob(ctx, b.BlobKey); err != nil {
+			return err
+		}
+	}
+	return nil
+}

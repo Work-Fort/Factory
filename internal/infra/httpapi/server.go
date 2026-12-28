@@ -154,6 +154,8 @@ func statusOf(r *http.Request, err error) (int, string) {
 		{domain.ErrUnauthenticated, http.StatusUnauthorized},
 		{domain.ErrInsufficientScope, http.StatusUnauthorized},
 		{domain.ErrForbidden, http.StatusForbidden},
+		{domain.ErrProtected, http.StatusForbidden},
+		{domain.ErrCollecting, http.StatusServiceUnavailable},
 		{domain.ErrQuotaExceeded, http.StatusForbidden},
 		{domain.ErrNotFound, http.StatusNotFound},
 		{domain.ErrConflict, http.StatusConflict},

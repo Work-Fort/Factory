@@ -101,14 +101,7 @@ func parseScopes(params []string) ([]app.Scope, bool) {
 
 // challenge tells a client where to get a token, and for what.
 func (l *listener) challenge(r *http.Request, scopes []string, insufficient bool) string {
-	base := strings.TrimRight(l.PublicURL, "/")
-	if base == "" {
-		base = "http://" + r.Host
-		if r.TLS != nil {
-			base = "https://" + r.Host
-		}
-	}
-	out := "Bearer realm=" + strconv.Quote(base+"/v2/token") + ",service=" + strconv.Quote(l.Service)
+	out := "Bearer realm=" + strconv.Quote(l.base(r)+"/v2/token") + ",service=" + strconv.Quote(l.Service)
 	if len(scopes) > 0 {
 		out += ",scope=" + strconv.Quote(strings.Join(scopes, " "))
 	}

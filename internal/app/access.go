@@ -46,9 +46,11 @@ func (a *Authorizer) Of(ctx context.Context, p domain.Principal) (Rights, error)
 }
 
 // Service reports whether the caller manages the service.
-func (r Rights) Service() bool {
+func (r Rights) Service() bool { return r.onService(domain.CapAdmin) }
+
+func (r Rights) onService(c domain.Capability) bool {
 	return slices.ContainsFunc(r.grants, func(g domain.Grant) bool {
-		return g.Service() && g.Capability == domain.CapAdmin && g.Principal.Type != domain.PrincipalProject
+		return g.Service() && g.Capability == c && g.Principal.Type != domain.PrincipalProject
 	})
 }
 
@@ -76,13 +78,21 @@ func (r Rights) OnRepository(repo domain.ImageRepository, c domain.Capability) b
 	})
 }
 
-func (r Rights) seesNamespace(n domain.Namespace) bool {
-	return r.Service() || slices.ContainsFunc(r.grants, func(g domain.Grant) bool { return applies(g, n.ID, n.ProjectID) })
+// readsNamespace reports whether the control API shows n to the caller, with
+// all its repositories. There, managing a thing includes seeing it. To pull is
+// another matter: that takes OnRepository with CapRead.
+func (r Rights) readsNamespace(n domain.Namespace) bool {
+	return r.Service() || r.OnNamespace(n, domain.CapRead) || r.OnNamespace(n, domain.CapAdmin)
 }
 
-func (r Rights) seesRepository(repo domain.ImageRepository) bool {
-	return r.Service() || slices.ContainsFunc(r.grants, func(g domain.Grant) bool {
-		return applies(g, repo.NamespaceID, repo.ProjectID) && (g.RepoID == "" || g.RepoID == repo.ID)
+func (r Rights) readsRepository(repo domain.ImageRepository) bool {
+	return r.Service() || r.OnRepository(repo, domain.CapRead) || r.OnRepository(repo, domain.CapAdmin)
+}
+
+// readsInside reports whether the caller reads n or a repository in it.
+func (r Rights) readsInside(n domain.Namespace) bool {
+	return r.readsNamespace(n) || slices.ContainsFunc(r.grants, func(g domain.Grant) bool {
+		return applies(g, n.ID, n.ProjectID) && (g.Capability == domain.CapRead || g.Capability == domain.CapAdmin)
 	})
 }
 

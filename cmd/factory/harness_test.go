@@ -224,12 +224,16 @@ type obj = map[string]any
 
 func (f *factory) namespace(slug, project string) string {
 	f.Helper()
-	return f.api(201, f.admin(), "POST", "/namespaces", obj{"slug": slug, "project_id": project})["namespace_id"].(string)
+	in := obj{"slug": slug, "idempotency_key": rand.Text()}
+	if project != "" {
+		in["project_id"] = project
+	}
+	return f.api(201, f.admin(), "POST", "/namespaces", in)["namespace_id"].(string)
 }
 
 func (f *factory) repository(ns, name string) string {
 	f.Helper()
-	return f.api(201, f.admin(), "POST", "/namespaces/"+ns+"/repositories", obj{"name": name})["image_repo_id"].(string)
+	return f.api(201, f.admin(), "POST", "/namespaces/"+ns+"/repositories", obj{"name": name, "idempotency_key": rand.Text()})["image_repo_id"].(string)
 }
 
 func (f *factory) grant(principal, ns, repo string, capabilities ...string) (last string) {

@@ -63,6 +63,10 @@ var (
 	_ domain.UploadStore        = (*Store)(nil)
 	_ domain.BlobStore          = (*Store)(nil)
 	_ domain.ManifestStore      = (*Store)(nil)
+	_ domain.PinStore           = (*Store)(nil)
+	_ domain.TagPolicyStore     = (*Store)(nil)
+	_ domain.ImageStore         = (*Store)(nil)
+	_ domain.GarbageStore       = (*Store)(nil)
 )
 
 // IsPostgres reports whether db is a PostgreSQL URL and not a file.
@@ -82,6 +86,9 @@ func Open(ctx context.Context, db string) (*Store, error) {
 	}
 	if err == nil {
 		err = s.migrate(ctx)
+	}
+	if err == nil {
+		err = s.indexEdges(ctx)
 	}
 	if err == nil {
 		var id string

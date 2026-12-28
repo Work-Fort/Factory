@@ -122,8 +122,14 @@ func TestNamesAndIdempotency(t *testing.T) {
 		}
 		must(t, s.RemovalDone(ctx, r.ID))
 		must(t, s.DeleteNamespace(ctx, first.ID))
-		_, err = s.CreateNamespace(ctx, domain.Namespace{Slug: "library"}, idem)
-		want(t, err, domain.ErrConflict) // a late retry doesn't bring it back
+		// A late retry gets the answer of then, and doesn't bring it back.
+		late, err := s.CreateNamespace(ctx, domain.Namespace{Slug: "library"}, idem)
+		must(t, err)
+		if late != first {
+			t.Fatalf("a late retry: %+v", late)
+		}
+		_, err = s.Namespace(ctx, first.ID)
+		want(t, err, domain.ErrNotFound)
 	})
 }
 

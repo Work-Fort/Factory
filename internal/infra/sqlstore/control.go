@@ -13,32 +13,36 @@ import (
 	"github.com/Work-Fort/Factory/internal/domain"
 )
 
-// idempotent runs create unless idem was used before for the same request,
-// whose resource ID it then returns.
-func (q querier) idempotent(ctx context.Context, idem domain.Idempotency, request []any, create func() (string, error)) (string, error) {
+// idempotent runs create, unless idem was used before for the same request: then
+// it returns what create did at that time.
+func idempotent[T any](ctx context.Context, q querier, idem domain.Idempotency, request []any, create func() (T, error)) (out T, err error) {
 	if idem.Key == "" {
 		return create()
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
-		return "", err
+		return out, err
 	}
-	var was, id string
-	err = q.row(ctx, `SELECT request, resource_id FROM idempotency WHERE caller = ? AND key = ?`, idem.Caller, idem.Key).Scan(&was, &id)
+	var was, answer string
+	err = q.row(ctx, `SELECT request, answer FROM idempotency WHERE caller = ? AND route = ? AND key = ?`, idem.Caller, idem.Route, idem.Key).Scan(&was, &answer)
 	if err == nil {
 		if was != string(body) {
-			return "", domain.ErrIdempotencyMismatch
+			return out, domain.ErrIdempotencyMismatch
 		}
-		return id, nil
+		return out, json.Unmarshal([]byte(answer), &out)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return "", err
+		return out, err
 	}
-	if id, err = create(); err != nil {
-		return "", err
+	if out, err = create(); err != nil {
+		return out, err
 	}
-	return id, q.exec(ctx, `INSERT INTO idempotency (caller, key, request, resource_id, created_at) VALUES (?, ?, ?, ?, ?)`,
-		idem.Caller, idem.Key, string(body), id, now())
+	done, err := json.Marshal(out)
+	if err != nil {
+		return out, err
+	}
+	return out, q.exec(ctx, `INSERT INTO idempotency (caller, route, key, request, answer, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		idem.Caller, idem.Route, idem.Key, string(body), string(done), now())
 }
 
 const selectNamespace = `SELECT n.id, n.slug, n.project_id, n.quota_bytes, n.created_at,
@@ -57,31 +61,21 @@ func (q querier) namespace(ctx context.Context, id domain.NamespaceID) (domain.N
 
 // CreateNamespace implements domain.NamespaceStore.
 func (s *Store) CreateNamespace(ctx context.Context, n domain.Namespace, idem domain.Idempotency) (out domain.Namespace, err error) {
-	err = s.tx(ctx, func(q querier) error {
-		id, err := q.idempotent(ctx, idem, []any{"namespace", n.Slug, n.ProjectID, n.QuotaBytes}, func() (string, error) {
+	err = s.tx(ctx, func(q querier) (err error) {
+		out, err = idempotent(ctx, q, idem, []any{n.Slug, n.ProjectID, n.QuotaBytes}, func() (domain.Namespace, error) {
 			if err := q.slugFree(ctx, n.Slug); err != nil {
-				return "", err
+				return n, err
 			}
-			id := newID("ns")
-			return id, q.exec(ctx, `INSERT INTO namespaces (id, slug, project_id, quota_bytes, created_at) VALUES (?, ?, ?, ?, ?)`,
-				id, n.Slug, n.ProjectID, n.QuotaBytes, now())
+			id := domain.NamespaceID(newID("ns"))
+			if err := q.exec(ctx, `INSERT INTO namespaces (id, slug, project_id, quota_bytes, created_at) VALUES (?, ?, ?, ?, ?)`,
+				id, n.Slug, n.ProjectID, n.QuotaBytes, now()); err != nil {
+				return n, err
+			}
+			return q.namespace(ctx, id)
 		})
-		if err != nil {
-			return err
-		}
-		out, err = q.namespace(ctx, domain.NamespaceID(id))
-		return goneIsConflict(err)
+		return err
 	})
 	return out, err
-}
-
-// goneIsConflict: a create repeated after its resource was deleted must not
-// make another, nor say that it worked.
-func goneIsConflict(err error) error {
-	if errors.Is(err, domain.ErrNotFound) {
-		return fmt.Errorf("%w: what this idempotency key created was deleted", domain.ErrConflict)
-	}
-	return err
 }
 
 func (q querier) slugFree(ctx context.Context, slug string) error {
@@ -160,23 +154,22 @@ func (q querier) nameFree(ctx context.Context, ns domain.NamespaceID, name strin
 
 // CreateRepository implements domain.RepositoryStore.
 func (s *Store) CreateRepository(ctx context.Context, r domain.ImageRepository, idem domain.Idempotency) (out domain.ImageRepository, err error) {
-	err = s.tx(ctx, func(q querier) error {
-		id, err := q.idempotent(ctx, idem, []any{"repository", r.NamespaceID, r.Name, r.QuotaBytes}, func() (string, error) {
+	err = s.tx(ctx, func(q querier) (err error) {
+		out, err = idempotent(ctx, q, idem, []any{r.NamespaceID, r.Name, r.QuotaBytes}, func() (domain.ImageRepository, error) {
 			if _, err := q.namespace(ctx, r.NamespaceID); err != nil {
-				return "", err
+				return r, err
 			}
 			if err := q.nameFree(ctx, r.NamespaceID, r.Name); err != nil {
-				return "", err
+				return r, err
 			}
-			id := newID("img")
-			return id, q.exec(ctx, `INSERT INTO repositories (id, namespace_id, name, quota_bytes, created_at) VALUES (?, ?, ?, ?, ?)`,
-				id, r.NamespaceID, r.Name, r.QuotaBytes, now())
+			id := domain.ImageRepoID(newID("img"))
+			if err := q.exec(ctx, `INSERT INTO repositories (id, namespace_id, name, quota_bytes, created_at) VALUES (?, ?, ?, ?, ?)`,
+				id, r.NamespaceID, r.Name, r.QuotaBytes, now()); err != nil {
+				return r, err
+			}
+			return q.repository(ctx, id)
 		})
-		if err != nil {
-			return err
-		}
-		out, err = q.repository(ctx, domain.ImageRepoID(id))
-		return goneIsConflict(err)
+		return err
 	})
 	return out, err
 }
@@ -219,6 +212,13 @@ func (s *Store) UpdateRepository(ctx context.Context, id domain.ImageRepoID, nam
 // DeleteRepository implements domain.RepositoryStore.
 func (s *Store) DeleteRepository(ctx context.Context, id domain.ImageRepoID) error {
 	return s.tx(ctx, func(q querier) error {
+		if err := q.unprotected(ctx, id); err != nil {
+			return err
+		}
+		// Their bytes go with the whole repository.
+		if err := q.exec(ctx, `DELETE FROM blob_removals WHERE repo_id = ?`, id); err != nil {
+			return err
+		}
 		if err := q.exec(ctx, `INSERT INTO removals (repo_id, namespace_id) SELECT id, namespace_id FROM repositories WHERE id = ?`, id); err != nil {
 			return err
 		}

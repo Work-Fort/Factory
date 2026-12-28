@@ -61,7 +61,7 @@ var (
 // CheckSlug checks a namespace's slug.
 func CheckSlug(slug string) error {
 	if len(slug) > 63 || !slugRE.MatchString(slug) {
-		return fmt.Errorf("%w namespace slug %q", ErrInvalid, slug)
+		return Invalid("slug", "%q is no path component of a repository name", slug)
 	}
 	return nil
 }
@@ -69,7 +69,7 @@ func CheckSlug(slug string) error {
 // CheckRepoName checks a repository's name within its namespace.
 func CheckRepoName(name string) error {
 	if len(name) > maxFullName-64 || !nameRE.MatchString(name) {
-		return fmt.Errorf("%w repository name %q", ErrInvalid, name)
+		return Invalid("name", "%q is no repository name", name)
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strings"
@@ -142,6 +143,24 @@ func (s *Store) Copy(ctx context.Context, from, to domain.BlobKey) error {
 		_, err = s.client.CopyObject(ctx, dst, src)
 	}
 	return err
+}
+
+// Read implements domain.BlobContent.
+func (s *Store) Read(ctx context.Context, key domain.BlobKey, limit int64) (_ []byte, err error) {
+	name, err := s.object(key)
+	if err != nil {
+		return nil, err
+	}
+	o, err := s.client.GetObject(ctx, s.cfg.Bucket, name, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, o.Close()) }()
+	body, err := io.ReadAll(io.LimitReader(o, limit+1))
+	if err == nil && int64(len(body)) > limit {
+		err = domain.ErrTooLarge
+	}
+	return body, err
 }
 
 // Delete implements domain.BlobContent.

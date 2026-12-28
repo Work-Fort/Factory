@@ -74,8 +74,9 @@ func (c Capability) Valid() bool {
 
 // Grant gives a principal a capability on one repository, on a namespace with
 // all its repositories (no RepoID), or on the service (neither ID). A service
-// grant can only be CapAdmin. It covers managing namespaces, grants, keys and
-// settings, and never the content of any repository.
+// grant is CapAdmin or CapGC. CapAdmin covers managing everything and seeing
+// what there is, but never pulling or pushing. CapGC covers collecting the
+// garbage of all repositories.
 type Grant struct {
 	ID          string
 	Principal   Principal

@@ -16,6 +16,12 @@ const (
 	MediaOCIIndex       = "application/vnd.oci.image.index.v1+json"
 )
 
+// The media types of image configs.
+const (
+	MediaDockerConfig = "application/vnd.docker.container.image.v1+json"
+	MediaOCIConfig    = "application/vnd.oci.image.config.v1+json"
+)
+
 // Blob is a blob's record in one repository.
 type Blob struct {
 	Digest Digest
@@ -39,6 +45,7 @@ type Descriptor struct {
 	URLs         []string          `json:"urls,omitempty"`
 	ArtifactType string            `json:"artifactType,omitempty"`
 	Annotations  map[string]string `json:"annotations,omitempty"`
+	Platform     *PlatformSpec     `json:"platform,omitempty"`
 }
 
 // Manifest is a manifest as it was pushed, and what it refers to.
@@ -52,6 +59,27 @@ type Manifest struct {
 	Blobs        []Descriptor // that must be in the repository
 	Manifests    []Descriptor // that must be in the repository
 	CreatedAt    time.Time
+	PushedBy     string
+	Config       *ImageConfig // nil: not read, or not an image
+}
+
+// IsImage reports whether m is a single container image, whose config says what
+// it runs on.
+func (m *Manifest) IsImage() bool {
+	return len(m.Blobs) > 0 && (m.Blobs[0].MediaType == MediaDockerConfig || m.Blobs[0].MediaType == MediaOCIConfig)
+}
+
+// ParseConfig reads an image config. What can't be read is left out, since a
+// registry takes any config.
+func ParseConfig(body []byte) *ImageConfig {
+	var doc struct {
+		PlatformSpec
+		Config struct{ Labels map[string]string }
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return &ImageConfig{}
+	}
+	return &ImageConfig{doc.PlatformSpec, doc.Config.Labels}
 }
 
 // ParseManifest checks body, pushed as mediaType, and finds what it refers to.
