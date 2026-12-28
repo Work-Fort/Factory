@@ -198,11 +198,11 @@ func TestAccessNeedsAnExplicitGrant(t *testing.T) {
 		// A namespace's admin manages that one only.
 		f.grant("user:lead", one, "", "admin")
 		lead := f.oidc.token(t, "lead")
-		f.api(201, lead, "POST", "/namespaces/"+one+"/repositories", obj{"name": "y"})
-		f.api(404, lead, "POST", "/namespaces/"+two+"/repositories", obj{"name": "y"})
+		f.api(201, lead, "POST", "/namespaces/"+one+"/repositories", obj{"name": "y", "idempotency_key": "y"})
+		f.api(404, lead, "POST", "/namespaces/"+two+"/repositories", obj{"name": "y", "idempotency_key": "y"})
 		f.api(404, lead, "GET", "/namespaces/"+two, nil)
 		f.api(403, lead, "PATCH", "/namespaces/"+one, obj{"quota_bytes": 1 << 40})
-		f.api(403, lead, "POST", "/namespaces", obj{"slug": "mine"})
+		f.api(403, lead, "POST", "/namespaces", obj{"slug": "mine", "idempotency_key": "m"})
 		f.api(403, lead, "POST", "/grants", obj{"principal": "user:lead", "capability": "registry:admin"})
 		f.api(403, lead, "GET", "/settings", nil)
 		if n := len(f.api(200, lead, "GET", "/namespaces", nil)["namespaces"].([]any)); n != 1 {
@@ -502,17 +502,17 @@ func TestCreateOnlyWithIdempotency(t *testing.T) {
 		if again := f.api(201, f.admin(), "POST", "/namespaces", in); again["namespace_id"] != first["namespace_id"] {
 			t.Error("a repeated create made another")
 		}
-		f.api(409, f.admin(), "POST", "/namespaces", obj{"slug": "a"})
+		f.api(409, f.admin(), "POST", "/namespaces", obj{"slug": "a", "idempotency_key": "k2"})
 		f.api(409, f.admin(), "POST", "/namespaces", obj{"slug": "b", "idempotency_key": "k1"})
 		repos := fmt.Sprintf("/namespaces/%s/repositories", first["namespace_id"])
-		repo := f.api(201, f.admin(), "POST", repos, obj{"name": "deep/er/x"})
+		repo := f.api(201, f.admin(), "POST", repos, obj{"name": "deep/er/x", "idempotency_key": "K"})
 		if repo["full_name"] != "a/deep/er/x" || repo["factory_id"] != first["factory_id"] {
 			t.Errorf("repository: %v", repo)
 		}
-		f.api(409, f.admin(), "POST", repos, obj{"name": "deep/er/x"})
+		f.api(409, f.admin(), "POST", repos, obj{"name": "deep/er/x", "idempotency_key": "L"})
 		for _, bad := range []string{"", "..", "a/../b", "/x", "UP", "a//b"} {
-			f.api(400, f.admin(), "POST", repos, obj{"name": bad})
-			f.api(400, f.admin(), "POST", "/namespaces", obj{"slug": bad})
+			f.api(400, f.admin(), "POST", repos, obj{"name": bad, "idempotency_key": "b"})
+			f.api(400, f.admin(), "POST", "/namespaces", obj{"slug": bad, "idempotency_key": "b"})
 		}
 		// Pushing doesn't create.
 		token := f.login(f.robot(first["namespace_id"].(string), "read", "write"), "repository:a/new:pull,push")

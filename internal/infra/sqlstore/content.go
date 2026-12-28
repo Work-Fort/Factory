@@ -119,6 +119,9 @@ func (s *Store) FinishUpload(ctx context.Context, u domain.Upload, d domain.Dige
 		if known {
 			return q.use(ctx, u.RepoID, -u.Offset)
 		}
+		if err := q.keepBlob(ctx, u.RepoID, d); err != nil {
+			return err
+		}
 		return q.exec(ctx, `INSERT INTO blobs (repo_id, digest, size, pushed_at) VALUES (?, ?, ?, ?)`, u.RepoID, d, u.Offset, now())
 	})
 }
@@ -158,6 +161,9 @@ func (s *Store) AddBlob(ctx context.Context, repo domain.ImageRepoID, b domain.B
 		if err := q.use(ctx, repo, b.Size); err != nil {
 			return err
 		}
+		if err := q.keepBlob(ctx, repo, b.Digest); err != nil {
+			return err
+		}
 		return q.exec(ctx, `INSERT INTO blobs (repo_id, digest, size, pushed_at) VALUES (?, ?, ?, ?)`, repo, b.Digest, b.Size, now())
 	})
 }
@@ -174,6 +180,9 @@ func (s *Store) DeleteBlob(ctx context.Context, repo domain.ImageRepoID, d domai
 			return err
 		}
 		if used {
+			if err := q.free(ctx, repo, `SELECT manifest FROM manifest_blobs WHERE repo_id = ? AND blob = ?`, repo, d); err != nil {
+				return err
+			}
 			return fmt.Errorf("the blob is %w by a manifest", domain.ErrInUse)
 		}
 		if err := q.use(ctx, repo, -b.Size); err != nil {
@@ -203,16 +212,28 @@ func (s *Store) PutManifest(ctx context.Context, repo domain.ImageRepoID, m *dom
 		if err != nil {
 			return err
 		}
-		if !known {
-			if err := q.insertManifest(ctx, repo, m, string(annotations)); err != nil {
-				return err
+		if known {
+			err = q.exec(ctx, `UPDATE manifests SET touched_at = ? WHERE repo_id = ? AND digest = ?`, now(), repo, m.Digest)
+		} else {
+			err = q.insertManifest(ctx, repo, m, string(annotations))
+		}
+		if err != nil || tag == "" {
+			return err
+		}
+		var was domain.Digest
+		err = notFound(q.row(ctx, `SELECT digest FROM tags WHERE repo_id = ? AND name = ?`, repo, tag).Scan(&was))
+		if err == nil {
+			if was == m.Digest {
+				return nil
 			}
+			err = q.tagFree(ctx, repo, tag)
 		}
-		if tag == "" {
-			return nil
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return err
 		}
-		return q.exec(ctx, `INSERT INTO tags (repo_id, name, digest) VALUES (?, ?, ?)
-			ON CONFLICT (repo_id, name) DO UPDATE SET digest = excluded.digest`, repo, tag, m.Digest)
+		return q.exec(ctx, `INSERT INTO tags (repo_id, name, digest, pushed_by, updated_at) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (repo_id, name) DO UPDATE SET digest = excluded.digest, pushed_by = excluded.pushed_by, updated_at = excluded.updated_at`,
+			repo, tag, m.Digest, m.PushedBy, now())
 	})
 }
 
@@ -241,8 +262,17 @@ func (q querier) insertManifest(ctx context.Context, repo domain.ImageRepoID, m 
 	if err := q.use(ctx, repo, int64(len(m.Body))); err != nil {
 		return err
 	}
-	if err := q.exec(ctx, `INSERT INTO manifests (repo_id, digest, media_type, artifact_type, annotations, subject, body, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, repo, m.Digest, m.MediaType, m.ArtifactType, annotations, m.Subject, m.Body, now()); err != nil {
+	config, err := encodeConfig(m.Config)
+	if err != nil {
+		return err
+	}
+	created := now()
+	if err := q.exec(ctx, `INSERT INTO manifests (repo_id, digest, media_type, artifact_type, annotations, subject, body, created_at, touched_at, pushed_by, config)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, repo, m.Digest, m.MediaType, m.ArtifactType, annotations, m.Subject, m.Body,
+		created, created, m.PushedBy, config); err != nil {
+		return err
+	}
+	if err := q.addEdges(ctx, repo, m); err != nil {
 		return err
 	}
 	for _, d := range m.Blobs {
@@ -254,16 +284,20 @@ func (q querier) insertManifest(ctx context.Context, repo domain.ImageRepoID, m 
 	return nil
 }
 
-const selectManifest = `SELECT m.digest, m.media_type, m.artifact_type, m.annotations, m.subject, m.body, m.created_at FROM manifests m`
+const selectManifest = `SELECT m.digest, m.media_type, m.artifact_type, m.annotations, m.subject, m.body, m.created_at, m.pushed_by, m.config FROM manifests m`
 
 func scanManifest(scan func(...any) error) (*domain.Manifest, error) {
 	m := &domain.Manifest{}
-	var annotations string
+	var annotations, config string
 	var created int64
-	if err := scan(&m.Digest, &m.MediaType, &m.ArtifactType, &annotations, &m.Subject, &m.Body, &created); err != nil {
+	if err := scan(&m.Digest, &m.MediaType, &m.ArtifactType, &annotations, &m.Subject, &m.Body, &created, &m.PushedBy, &config); err != nil {
 		return nil, notFound(err)
 	}
 	m.CreatedAt = at(created)
+	var err error
+	if m.Config, err = decodeConfig(config); err != nil {
+		return nil, err
+	}
 	return m, json.Unmarshal([]byte(annotations), &m.Annotations)
 }
 
@@ -285,6 +319,9 @@ func (s *Store) DeleteManifest(ctx context.Context, repo domain.ImageRepoID, d d
 		if err := q.row(ctx, `SELECT LENGTH(body) FROM manifests WHERE repo_id = ? AND digest = ?`, repo, d).Scan(&size); err != nil {
 			return notFound(err)
 		}
+		if err := q.free(ctx, repo, `SELECT CAST(? AS TEXT)`, d); err != nil {
+			return err
+		}
 		if err := q.use(ctx, repo, -size); err != nil {
 			return err
 		}
@@ -295,7 +332,17 @@ func (s *Store) DeleteManifest(ctx context.Context, repo domain.ImageRepoID, d d
 // DeleteTag implements domain.ManifestStore.
 func (s *Store) DeleteTag(ctx context.Context, repo domain.ImageRepoID, tag string) error {
 	return s.tx(ctx, func(q querier) error {
-		return q.execOne(ctx, `DELETE FROM tags WHERE repo_id = ? AND name = ?`, repo, tag)
+		found, err := q.exists(ctx, `SELECT name FROM tags WHERE repo_id = ? AND name = ?`, repo, tag)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return domain.ErrNotFound
+		}
+		if err := q.tagFree(ctx, repo, tag); err != nil {
+			return err
+		}
+		return q.exec(ctx, `DELETE FROM tags WHERE repo_id = ? AND name = ?`, repo, tag)
 	})
 }
 

@@ -4,7 +4,10 @@
 // implement. It imports only the standard library.
 package domain
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Sentinel errors. Adapters wrap them with %w; match them with errors.Is.
 var (
@@ -28,5 +31,20 @@ var (
 	ErrDigestMismatch      = errors.New("the content does not match its digest")
 	ErrUnsupportedDigest   = errors.New("unsupported or malformed digest")
 	ErrManifestInvalid     = errors.New("invalid manifest")
+	// ErrProtected means that a pin or an immutable tag keeps it as it is.
+	ErrProtected = errors.New("protected by a pin or the tag policy")
+	// ErrCollecting means that garbage collection holds changes back.
+	ErrCollecting          = errors.New("garbage collection is running: try again later")
+	ErrInvalidGCMode       = errors.New("the mode must be GC_MODE_DRY_RUN or GC_MODE_SWEEP")
+	ErrManifestIncomplete  = errors.New("a child manifest or blob that the manifest needs is missing")
 	ErrManifestBlobUnknown = errors.New("the manifest names content that is not in the repository")
+)
+
+// Which thing was not found. Each is an ErrNotFound, and also stands for one
+// that the caller may not see.
+var (
+	ErrNamespaceNotFound  = fmt.Errorf("namespace %w", ErrNotFound)
+	ErrRepositoryNotFound = fmt.Errorf("image repository %w", ErrNotFound)
+	ErrManifestNotFound   = fmt.Errorf("manifest %w", ErrNotFound)
+	ErrPinNotFound        = fmt.Errorf("pin %w", ErrNotFound)
 )

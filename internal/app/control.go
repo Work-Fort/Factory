@@ -4,8 +4,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,23 +21,43 @@ type ControlStores struct {
 	Grants       domain.GrantStore
 	Keys         domain.KeyStore
 	Settings     domain.SettingsStore
+	Pins         domain.PinStore
+	Policies     domain.TagPolicyStore
+	Images       domain.ImageStore
 }
 
-// Control manages namespaces, repositories, grants, keys and settings.
+// Control manages namespaces, repositories, pins, grants, keys and settings.
 type Control struct {
 	stores   ControlStores
 	auth     *Authorizer
 	registry *Registry
 	now      func() time.Time
+	pages    pages
 }
 
-// NewControl returns a Control.
-func NewControl(s ControlStores, auth *Authorizer, registry *Registry, now func() time.Time) *Control {
-	return &Control{s, auth, registry, now}
+// NewControl returns a Control. It signs page tokens with pageKey.
+func NewControl(s ControlStores, auth *Authorizer, registry *Registry, now func() time.Time, pageKey []byte) *Control {
+	return &Control{s, auth, registry, now, pages{pageKey}}
 }
 
 func changed(c domain.Caller, what string, args ...any) {
 	slog.Info(what, append([]any{"by", c.String()}, args...)...)
+}
+
+func (c *Control) namespace(ctx context.Context, id domain.NamespaceID) (domain.Namespace, error) {
+	n, err := c.stores.Namespaces.Namespace(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		err = domain.ErrNamespaceNotFound
+	}
+	return n, err
+}
+
+func (c *Control) repository(ctx context.Context, id domain.ImageRepoID) (domain.ImageRepository, error) {
+	r, err := c.stores.Repositories.Repository(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		err = domain.ErrRepositoryNotFound
+	}
+	return r, err
 }
 
 func (c *Control) serviceAdmin(ctx context.Context, by domain.Caller) error {
@@ -46,51 +68,45 @@ func (c *Control) serviceAdmin(ctx context.Context, by domain.Caller) error {
 	return err
 }
 
-// deny says "forbidden" only to who may know that the thing exists.
-func deny(visible bool, need domain.Capability) error {
+// deny says "forbidden" only to who may know that the thing exists. To others
+// it is hidden, as if it was missing.
+func deny(visible bool, hidden error, need domain.Capability) error {
 	if !visible {
-		return domain.ErrNotFound
+		return hidden
 	}
 	return fmt.Errorf("%w: this needs %s", domain.ErrForbidden, need)
 }
 
 // manageNamespace returns the namespace if by may manage it.
 func (c *Control) manageNamespace(ctx context.Context, by domain.Caller, id domain.NamespaceID) (domain.Namespace, Rights, error) {
-	n, err := c.stores.Namespaces.Namespace(ctx, id)
+	n, err := c.namespace(ctx, id)
 	if err != nil {
 		return n, Rights{}, err
 	}
 	rights, err := c.auth.Of(ctx, by.Principal)
 	if err == nil && !rights.Service() && !rights.OnNamespace(n, domain.CapAdmin) {
-		err = deny(rights.seesNamespace(n), domain.CapAdmin)
+		err = deny(rights.readsNamespace(n), domain.ErrNamespaceNotFound, domain.CapAdmin)
 	}
 	return n, rights, err
 }
 
 func (c *Control) manageRepository(ctx context.Context, by domain.Caller, id domain.ImageRepoID) (domain.ImageRepository, error) {
-	r, err := c.stores.Repositories.Repository(ctx, id)
+	r, err := c.repository(ctx, id)
 	if err != nil {
 		return r, err
 	}
 	rights, err := c.auth.Of(ctx, by.Principal)
 	if err == nil && !rights.Service() && !rights.OnRepository(r, domain.CapAdmin) {
-		err = deny(rights.seesRepository(r), domain.CapAdmin)
+		err = deny(rights.readsRepository(r), domain.ErrRepositoryNotFound, domain.CapAdmin)
 	}
 	return r, err
 }
 
 func checkQuota(quota int64) error {
 	if quota < 0 {
-		return fmt.Errorf("%w: quota_bytes can't be negative", domain.ErrInvalid)
+		return domain.Invalid("quota_bytes", "it can't be negative")
 	}
 	return nil
-}
-
-func idempotency(by domain.Caller, key string) (domain.Idempotency, error) {
-	if len(key) > 255 {
-		return domain.Idempotency{}, fmt.Errorf("%w: idempotency_key is longer than 255 bytes", domain.ErrInvalid)
-	}
-	return domain.Idempotency{Caller: by.String(), Key: key}, nil
 }
 
 // CreateNamespace makes a new namespace. Nobody but service admins may use it
@@ -102,13 +118,13 @@ func (c *Control) CreateNamespace(ctx context.Context, by domain.Caller, n domai
 	if err := domain.CheckSlug(n.Slug); err != nil {
 		return n, err
 	}
-	if len(n.ProjectID) > 255 || n.ProjectID != strings.TrimSpace(n.ProjectID) {
-		return n, fmt.Errorf("%w project_id", domain.ErrInvalid)
+	if len(n.ProjectID) > 255 || n.ProjectID != strings.TrimSpace(n.ProjectID) || strings.ContainsRune(n.ProjectID, 0) {
+		return n, domain.Invalid("project_id", "it is no ID of a project")
 	}
 	if err := checkQuota(n.QuotaBytes); err != nil {
 		return n, err
 	}
-	idem, err := idempotency(by, key)
+	idem, err := idempotency(by, "namespaces", key)
 	if err != nil {
 		return n, err
 	}
@@ -119,33 +135,52 @@ func (c *Control) CreateNamespace(ctx context.Context, by domain.Caller, n domai
 	return n, err
 }
 
+// visible returns what the caller may know of n: nothing but its names if it
+// only reads repositories in it. Then CreatedAt is zero.
+func visible(rights Rights, n domain.Namespace) (domain.Namespace, bool) {
+	switch {
+	case rights.readsNamespace(n):
+		return n, true
+	case rights.readsInside(n):
+		return domain.Namespace{FactoryID: n.FactoryID, ID: n.ID, Slug: n.Slug}, true
+	}
+	return domain.Namespace{}, false
+}
+
 // Namespace returns a namespace that by may see.
 func (c *Control) Namespace(ctx context.Context, by domain.Caller, id domain.NamespaceID) (domain.Namespace, error) {
-	n, err := c.stores.Namespaces.Namespace(ctx, id)
+	n, err := c.namespace(ctx, id)
 	if err != nil {
 		return n, err
 	}
 	rights, err := c.auth.Of(ctx, by.Principal)
-	if err == nil && !rights.seesNamespace(n) {
-		err = domain.ErrNotFound
+	if err != nil {
+		return n, err
 	}
-	return n, err
+	n, ok := visible(rights, n)
+	if !ok {
+		return n, domain.ErrNamespaceNotFound
+	}
+	return n, nil
 }
 
-// Namespaces lists the namespaces that by may see.
-func (c *Control) Namespaces(ctx context.Context, by domain.Caller) ([]domain.Namespace, error) {
+// Namespaces lists the namespaces that by may see, by slug.
+func (c *Control) Namespaces(ctx context.Context, by domain.Caller, page Page) ([]domain.Namespace, string, error) {
 	rights, err := c.auth.Of(ctx, by.Principal)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	every, err := c.stores.Namespaces.Namespaces(ctx)
+	if err != nil {
+		return nil, "", err
+	}
 	var out []domain.Namespace
 	for _, n := range every {
-		if rights.seesNamespace(n) {
+		if n, ok := visible(rights, n); ok {
 			out = append(out, n)
 		}
 	}
-	return out, err
+	return cut(c.pages, by, "namespaces", page, out, func(n domain.Namespace) string { return n.Slug })
 }
 
 // UpdateNamespace renames a namespace or changes its quota, which only service
@@ -198,7 +233,7 @@ func (c *Control) CreateRepository(ctx context.Context, by domain.Caller, r doma
 	if err := checkQuota(r.QuotaBytes); err != nil {
 		return r, err
 	}
-	idem, err := idempotency(by, key)
+	idem, err := idempotency(by, "namespaces/"+string(r.NamespaceID)+"/repositories", key)
 	if err != nil {
 		return r, err
 	}
@@ -211,34 +246,36 @@ func (c *Control) CreateRepository(ctx context.Context, by domain.Caller, r doma
 
 // Repository returns a repository that by may see.
 func (c *Control) Repository(ctx context.Context, by domain.Caller, id domain.ImageRepoID) (domain.ImageRepository, error) {
-	r, err := c.stores.Repositories.Repository(ctx, id)
+	r, err := c.repository(ctx, id)
 	if err != nil {
 		return r, err
 	}
 	rights, err := c.auth.Of(ctx, by.Principal)
-	if err == nil && !rights.seesRepository(r) {
-		err = domain.ErrNotFound
+	if err == nil && !rights.readsRepository(r) {
+		err = domain.ErrRepositoryNotFound
 	}
 	return r, err
 }
 
-// Repositories lists the repositories of a namespace that by may see.
-func (c *Control) Repositories(ctx context.Context, by domain.Caller, ns domain.NamespaceID) ([]domain.ImageRepository, error) {
-	if _, err := c.Namespace(ctx, by, ns); err != nil {
-		return nil, err
+// Repositories lists the repositories of a namespace that by may see, by name.
+func (c *Control) Repositories(ctx context.Context, by domain.Caller, ns domain.NamespaceID, page Page) ([]domain.ImageRepository, string, error) {
+	n, err := c.namespace(ctx, ns)
+	if err != nil {
+		return nil, "", err
 	}
 	rights, err := c.auth.Of(ctx, by.Principal)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	if !rights.readsInside(n) {
+		return nil, "", domain.ErrNamespaceNotFound
 	}
 	every, err := c.stores.Repositories.Repositories(ctx, ns)
-	var out []domain.ImageRepository
-	for _, r := range every {
-		if rights.seesRepository(r) {
-			out = append(out, r)
-		}
+	if err != nil {
+		return nil, "", err
 	}
-	return out, err
+	every = slices.DeleteFunc(every, func(r domain.ImageRepository) bool { return !rights.readsRepository(r) })
+	return cut(c.pages, by, "namespaces/"+string(ns)+"/repositories", page, every, func(r domain.ImageRepository) string { return r.Name })
 }
 
 // UpdateRepository renames a repository or changes its quota, which only the
@@ -268,13 +305,19 @@ func (c *Control) UpdateRepository(ctx context.Context, by domain.Caller, id dom
 	return r, err
 }
 
-// DeleteRepository deletes a repository with its content and grants. The
+// DeleteRepository deletes a repository with its content and grants, unless a
+// pin or an immutable tag protects something in it. The
 // content goes last: if that fails, Tidy tries again.
 func (c *Control) DeleteRepository(ctx context.Context, by domain.Caller, id domain.ImageRepoID) error {
 	r, err := c.manageRepository(ctx, by, id)
 	if err != nil {
 		return err
 	}
+	leave, err := c.registry.barrier.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	if err := c.deleteRecords(ctx, id); err != nil {
 		return err
 	}
@@ -293,7 +336,7 @@ func (c *Control) deleteRecords(ctx context.Context, id domain.ImageRepoID) erro
 
 // Collect removes a repository's unused blobs.
 func (c *Control) Collect(ctx context.Context, by domain.Caller, id domain.ImageRepoID) (Collected, error) {
-	r, err := c.stores.Repositories.Repository(ctx, id)
+	r, err := c.repository(ctx, id)
 	if err != nil {
 		return Collected{}, err
 	}
@@ -302,7 +345,7 @@ func (c *Control) Collect(ctx context.Context, by domain.Caller, id domain.Image
 		return Collected{}, err
 	}
 	if !rights.OnRepository(r, domain.CapGC) {
-		return Collected{}, deny(rights.seesRepository(r), domain.CapGC)
+		return Collected{}, deny(rights.readsRepository(r), domain.ErrRepositoryNotFound, domain.CapGC)
 	}
 	out, err := c.registry.collect(ctx, r)
 	changed(by, "garbage collected", "image_repo_id", id, "blobs", out.Blobs, "bytes", out.Bytes)
@@ -316,7 +359,7 @@ func (c *Control) mayGrant(ctx context.Context, by domain.Caller, ns domain.Name
 	case repo != "":
 		r, err := c.manageRepository(ctx, by, repo)
 		if err == nil && ns != "" && ns != r.NamespaceID {
-			err = fmt.Errorf("%w: the repository is in another namespace", domain.ErrInvalid)
+			err = domain.Invalid("namespace_id", "the repository is in another namespace")
 		}
 		return r.ProjectID, err
 	case ns != "":
@@ -329,17 +372,17 @@ func (c *Control) mayGrant(ctx context.Context, by domain.Caller, ns domain.Name
 // CreateGrant gives a capability.
 func (c *Control) CreateGrant(ctx context.Context, by domain.Caller, g domain.Grant) (domain.Grant, error) {
 	if !g.Capability.Valid() {
-		return g, fmt.Errorf("%w capability %q", domain.ErrInvalid, g.Capability)
+		return g, domain.Invalid("capability", "%q is unknown", g.Capability)
 	}
 	project, err := c.mayGrant(ctx, by, g.NamespaceID, g.RepoID)
 	if err != nil {
 		return g, err
 	}
-	if g.Service() && g.Capability != domain.CapAdmin {
-		return g, fmt.Errorf("%w: %s needs a namespace or repository", domain.ErrInvalid, g.Capability)
+	if g.Service() && g.Capability != domain.CapAdmin && g.Capability != domain.CapGC {
+		return g, domain.Invalid("capability", "%s needs a namespace or repository", g.Capability)
 	}
 	if g.Principal.Type == domain.PrincipalProject && (project == "" || g.Principal.Name != project) {
-		return g, fmt.Errorf("%w: a project can be granted access only to its own namespaces", domain.ErrInvalid)
+		return g, domain.Invalid("principal", "a project can be granted access only to its own namespaces")
 	}
 	g.CreatedBy = by.String()
 	g, err = c.stores.Grants.CreateGrant(ctx, g)
@@ -394,11 +437,11 @@ func (c *Control) DeleteGrant(ctx context.Context, by domain.Caller, id string) 
 		}
 		admins := 0
 		for _, g := range every {
-			if g.Service() {
+			if g.Service() && g.Capability == domain.CapAdmin {
 				admins++
 			}
 		}
-		if admins < 2 {
+		if g.Capability == domain.CapAdmin && admins < 2 {
 			return fmt.Errorf("the last service admin is %w", domain.ErrInUse)
 		}
 	} else if _, err := c.mayGrant(ctx, by, g.NamespaceID, g.RepoID); err != nil {
@@ -420,10 +463,10 @@ func (c *Control) CreateKey(ctx context.Context, by domain.Caller, name string, 
 		return k, "", fmt.Errorf("%w: an API key can't make another", domain.ErrForbidden)
 	}
 	if name == "" || len(name) > 255 {
-		return k, "", fmt.Errorf("%w: a key needs a name of up to 255 bytes", domain.ErrInvalid)
+		return k, "", domain.Invalid("name", "a key needs one of up to 255 bytes")
 	}
 	if !expires.IsZero() && !expires.After(c.now()) {
-		return k, "", fmt.Errorf("%w: expires_at is in the past", domain.ErrInvalid)
+		return k, "", domain.Invalid("expires_at", "it is in the past")
 	}
 	if personal {
 		k.Principal = by.Principal

@@ -29,6 +29,7 @@ type Stores struct {
 	Blobs     domain.BlobStore
 	Manifests domain.ManifestStore
 	Removals  domain.RemovalStore
+	Trash     domain.GarbageStore
 	Staging   domain.UploadStaging
 	Content   domain.BlobContent
 	Opener    domain.BlobOpener
@@ -44,12 +45,18 @@ type Registry struct {
 	repos   *locks
 	uploads *locks
 	slots   slots
+	barrier *barrier
 	now     func() time.Time
 }
 
+// patience is how long a change waits while garbage is collected, before the
+// client is told to come back.
+const patience = 10 * time.Second
+
 // NewRegistry returns a Registry.
 func NewRegistry(s Stores, auth *Authorizer, tokens domain.RegistryTokens, now func() time.Time) *Registry {
-	return &Registry{Stores: s, auth: auth, tokens: tokens, repos: newLocks(), uploads: newLocks(), now: now}
+	return &Registry{Stores: s, auth: auth, tokens: tokens, repos: newLocks(), uploads: newLocks(), now: now,
+		barrier: &barrier{patience: patience}}
 }
 
 // Target is a repository that a token's bearer may use as it asked to.
@@ -148,6 +155,11 @@ func (r *Registry) Download(ctx context.Context, t Target, d domain.Digest) (Dow
 
 // DeleteBlob deletes a blob that no manifest refers to.
 func (r *Registry) DeleteBlob(ctx context.Context, t Target, d domain.Digest) error {
+	leave, err := r.barrier.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	defer r.repos.alone(string(t.Repo.ID))()
 	return r.dropBlob(ctx, t.key(d))
 }
@@ -236,6 +248,11 @@ func (r *Registry) Finish(ctx context.Context, t Target, id string, offset *int6
 	if _, err := r.append(ctx, t, id, offset, body); err != nil {
 		return err
 	}
+	leave, err := r.barrier.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	defer r.repos.shared(string(t.Repo.ID))()
 	// Read again with the lock: the repository may have been deleted meanwhile.
 	u, err := r.Upload(ctx, t, id)
@@ -275,6 +292,11 @@ func (r *Registry) Mount(ctx context.Context, t Target, from string, d domain.Di
 	if err != nil {
 		return false, err
 	}
+	leave, err := r.barrier.enter(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer leave()
 	if source.Repo.ID != t.Repo.ID {
 		// Always in the same order, so that two mounts can't wait for each other.
 		first, second := source.Repo.ID, t.Repo.ID
@@ -340,6 +362,13 @@ func (r *Registry) PutManifest(ctx context.Context, t Target, ref, mediaType str
 	if err != nil {
 		return nil, err
 	}
+	m.PushedBy = t.claims.Principal.String()
+	m.Config = r.readConfig(ctx, t.Repo, m)
+	leave, err := r.barrier.enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
 	defer r.repos.shared(string(t.Repo.ID))()
 	return m, r.Manifests.PutManifest(ctx, t.Repo.ID, m, tag)
 }
@@ -358,6 +387,11 @@ func (r *Registry) Manifest(ctx context.Context, t Target, ref string) (*domain.
 
 // DeleteManifest deletes a tag, or a manifest with all its tags.
 func (r *Registry) DeleteManifest(ctx context.Context, t Target, ref string) error {
+	leave, err := r.barrier.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	if domain.ValidTag(ref) {
 		return r.Manifests.DeleteTag(ctx, t.Repo.ID, ref)
 	}
@@ -392,6 +426,11 @@ func (r *Registry) collect(ctx context.Context, repo domain.ImageRepository) (Co
 	if err != nil {
 		return out, err
 	}
+	leave, err := r.barrier.enter(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer leave()
 	defer r.repos.alone(string(repo.ID))()
 	unused, err := r.Blobs.UnusedBlobs(ctx, repo.ID, r.now().Add(-set.GCGrace))
 	if err != nil {
@@ -425,7 +464,8 @@ func (r *Registry) Run(ctx context.Context) {
 	}
 }
 
-// Tidy drops abandoned uploads and what deleted repositories left behind.
+// Tidy drops abandoned uploads and what deleted repositories and garbage
+// collections left behind.
 func (r *Registry) Tidy(ctx context.Context) error {
 	set, err := r.Settings.Settings(ctx)
 	if err != nil {
@@ -439,7 +479,7 @@ func (r *Registry) Tidy(ctx context.Context) error {
 	for _, u := range stale {
 		r.dropStale(ctx, u)
 	}
-	return r.finishRemovals(ctx)
+	return errors.Join(r.finishRemovals(ctx), r.finishBlobRemovals(ctx))
 }
 
 func (r *Registry) dropStale(ctx context.Context, u domain.Upload) {

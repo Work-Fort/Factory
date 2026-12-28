@@ -181,6 +181,8 @@ func (l *listener) refuse(w http.ResponseWriter, r *http.Request, err error, sco
 		w.Header().Set("WWW-Authenticate", l.challenge(r, scopes, errors.Is(err, domain.ErrInsufficientScope)))
 	case status == http.StatusForbidden || status == http.StatusConflict:
 		code = codeDenied
+	case errors.Is(err, domain.ErrCollecting):
+		w.Header().Set("Retry-After", "1")
 	case errors.Is(err, domain.ErrBusy):
 		code = codeTooMany
 		w.Header().Set("Retry-After", "1")

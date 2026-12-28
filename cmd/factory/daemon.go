@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -92,7 +94,8 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	if err != nil {
 		return err
 	}
-	stores := app.Stores{Repos: store, Settings: store, Uploads: store, Blobs: store, Manifests: store, Removals: store, Staging: files}
+	stores := app.Stores{Repos: store, Settings: store, Uploads: store, Blobs: store, Manifests: store, Removals: store, Trash: store,
+		Staging: files}
 	if cfg.S3.Endpoint == "" {
 		stores.Content, stores.Opener = files, files
 	} else {
@@ -113,8 +116,8 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 		Credentials: app.NewCredentials(store, tokens, time.Now),
 		Exchange:    app.NewExchange(auth, store, store, registryTokens, time.Now),
 		Registry:    registry,
-		Control: app.NewControl(app.ControlStores{Namespaces: store, Repositories: store, Grants: store, Keys: store, Settings: store},
-			auth, registry, time.Now),
+		Control: app.NewControl(app.ControlStores{Namespaces: store, Repositories: store, Grants: store, Keys: store, Settings: store,
+			Pins: store, Policies: store, Images: store}, auth, registry, time.Now, pageKey(signingKey)),
 		FactoryID: store.FactoryID(),
 		Service:   registryjwt.Audience(store.FactoryID()),
 		Version:   Version,
@@ -124,6 +127,13 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 		return err
 	}
 	return serve(ctx, servers)
+}
+
+// pageKey derives the key for page tokens, which must be good for nothing else.
+func pageKey(signingKey string) []byte {
+	mac := hmac.New(sha256.New, []byte(signingKey))
+	_, _ = mac.Write([]byte("factory page tokens")) // never fails
+	return mac.Sum(nil)
 }
 
 func objectStorage(cfg config.S3, staging *blobfs.Store) (*blobs3.Store, error) {

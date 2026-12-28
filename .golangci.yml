@@ -15,7 +15,8 @@ linters:
             - pkg: github.com/Work-Fort/Factory
               desc: the domain imports no other package of this module
         core:
-          files: ["**/internal/app/**", "**/internal/config/**"]
+          # Tests may run against real stores, as in TestNothingGoesAroundThePorts.
+          files: ["**/internal/app/**", "**/internal/config/**", "!$test"]
           deny:
             - pkg: github.com/Work-Fort/Factory/internal/infra
               desc: depend on a port in internal/domain instead

@@ -13,14 +13,17 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
-// Idempotency lets a create be repeated safely. Without a Key it is off.
+// Idempotency lets a create be repeated safely: the same request with the same
+// key gets the original answer, whatever happened to the resource since. A key
+// counts per caller and route. Without a Key it is off.
 type Idempotency struct {
 	Caller string
+	Route  string // with the IDs in its path
 	Key    string
 }
 
 // NamespaceStore keeps namespaces. A create fails with ErrConflict when the
-// slug is taken; repeating one with its idempotency key returns the original.
+// slug is taken.
 type NamespaceStore interface {
 	CreateNamespace(ctx context.Context, n Namespace, idem Idempotency) (Namespace, error)
 	Namespace(ctx context.Context, id NamespaceID) (Namespace, error)
@@ -36,7 +39,8 @@ type RepositoryStore interface {
 	Repository(ctx context.Context, id ImageRepoID) (ImageRepository, error)
 	Repositories(ctx context.Context, ns NamespaceID) ([]ImageRepository, error)
 	UpdateRepository(ctx context.Context, id ImageRepoID, name *string, quota *int64) (ImageRepository, error)
-	// DeleteRepository deletes its content records and grants too.
+	// DeleteRepository deletes its content records and grants too. It refuses with
+	// ErrInUse while a pin or an immutable tag protects something in it.
 	DeleteRepository(ctx context.Context, id ImageRepoID) error
 }
 
@@ -104,13 +108,16 @@ type BlobStore interface {
 	Blob(ctx context.Context, repo ImageRepoID, d Digest) (Blob, error)
 	// AddBlob records a mounted blob, or fails with ErrQuotaExceeded.
 	AddBlob(ctx context.Context, repo ImageRepoID, b Blob) error
-	// DeleteBlob refuses with ErrInUse while a manifest refers to it.
+	// DeleteBlob refuses with ErrInUse while a manifest refers to it, or with
+	// ErrProtected if that manifest is protected.
 	DeleteBlob(ctx context.Context, repo ImageRepoID, d Digest) error
 	// UnusedBlobs returns blobs that no manifest refers to, last pushed before.
 	UnusedBlobs(ctx context.Context, repo ImageRepoID, before time.Time) ([]Blob, error)
 }
 
-// ManifestStore keeps manifests and tags.
+// ManifestStore keeps manifests and tags. It refuses with ErrProtected to move
+// or delete an immutable tag, and to delete a manifest that is reachable from
+// one or from a pin.
 type ManifestStore interface {
 	// PutManifest stores m, and points tag at it unless that is "". It fails with
 	// ErrManifestBlobUnknown when content is missing, or ErrQuotaExceeded.
@@ -137,6 +144,51 @@ type RemovalStore interface {
 	RemovalDone(ctx context.Context, repo ImageRepoID) error
 }
 
+// PinStore keeps pins. A pin is only made or moved to a manifest whose whole
+// graph is there: else it fails with ErrManifestNotFound or
+// ErrManifestIncomplete. A change that expects another revision than the
+// current one fails with a StaleRevisionError.
+type PinStore interface {
+	CreatePin(ctx context.Context, p Pin, idem Idempotency) (Pin, error)
+	// UpdatePin replaces digest, kind and note.
+	UpdatePin(ctx context.Context, p Pin, expected int64) (Pin, error)
+	DeletePin(ctx context.Context, repo ImageRepoID, name string, expected int64) error
+	Pins(ctx context.Context, repo ImageRepoID) ([]Pin, error)
+}
+
+// TagPolicyStore keeps tag policies, with revisions as in PinStore.
+type TagPolicyStore interface {
+	TagPolicy(ctx context.Context, repo ImageRepoID) (TagPolicy, error)
+	SetTagPolicy(ctx context.Context, repo ImageRepoID, patterns []string, expected int64) (TagPolicy, error)
+}
+
+// ImageStore shows the manifests of a repository with their tags and pins.
+type ImageStore interface {
+	Image(ctx context.Context, repo ImageRepoID, d Digest) (Image, error)
+	// Images returns up to limit images after a place, the last pushed first.
+	// Children of an index are left out, unless they have a tag or pin.
+	Images(ctx context.Context, repo ImageRepoID, after *ImageCursor, limit int) ([]Image, error)
+}
+
+// BlobRemoval is a collected blob whose bytes may still be there.
+type BlobRemoval struct {
+	BlobKey
+	Size int64
+}
+
+// GarbageStore finds and forgets what nothing needs in any repository.
+type GarbageStore interface {
+	// Garbage counts what no tag, pin or manifest pushed since before leads to.
+	// With sweep it deletes the records in the same step, and leaves a
+	// BlobRemoval for each blob. All or nothing happens.
+	Garbage(ctx context.Context, before time.Time, sweep bool) (Garbage, error)
+	BlobRemovals(ctx context.Context) ([]BlobRemoval, error)
+	// BlobRemovalPending says whether the bytes are still to be deleted. A blob
+	// that was pushed again is no longer removed.
+	BlobRemovalPending(ctx context.Context, key BlobKey) (bool, error)
+	BlobRemovalDone(ctx context.Context, key BlobKey) error
+}
+
 // BlobKey says where a blob's bytes are, by immutable IDs only.
 type BlobKey struct {
 	NamespaceID NamespaceID
@@ -156,6 +208,8 @@ type BlobContent interface {
 	// Commit moves a complete upload to key, or fails with ErrDigestMismatch.
 	Commit(ctx context.Context, u Upload, key BlobKey) error
 	Copy(ctx context.Context, from, to BlobKey) error
+	// Read returns a small blob, or fails with ErrTooLarge.
+	Read(ctx context.Context, key BlobKey, limit int64) ([]byte, error)
 	Delete(ctx context.Context, key BlobKey) error
 	DeleteRepository(ctx context.Context, ns NamespaceID, repo ImageRepoID) error
 }

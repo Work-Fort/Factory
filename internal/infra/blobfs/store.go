@@ -228,6 +228,20 @@ func (s *Store) Copy(_ context.Context, from, to domain.BlobKey) error {
 	return s.syncAbove(target)
 }
 
+// Read implements domain.BlobContent.
+func (s *Store) Read(ctx context.Context, key domain.BlobKey, limit int64) (_ []byte, err error) {
+	f, err := s.Open(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	body, err := io.ReadAll(io.LimitReader(contextReader{ctx, f}, limit+1))
+	if err == nil && int64(len(body)) > limit {
+		err = domain.ErrTooLarge
+	}
+	return body, err
+}
+
 // Delete implements domain.BlobContent.
 func (s *Store) Delete(_ context.Context, key domain.BlobKey) error {
 	name, err := blobPath(key)
