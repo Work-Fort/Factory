@@ -19,6 +19,9 @@ import (
 	"github.com/Work-Fort/Factory/internal/domain"
 )
 
+// maxCopy is the largest object that S3 copies in one request.
+const maxCopy = 5 << 30
+
 // Config says where the bucket is.
 type Config struct {
 	Endpoint       string // https://host[:port]
@@ -128,8 +131,16 @@ func (s *Store) Copy(ctx context.Context, from, to domain.BlobKey) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.client.ComposeObject(ctx, minio.CopyDestOptions{Bucket: s.cfg.Bucket, Object: target},
-		minio.CopySrcOptions{Bucket: s.cfg.Bucket, Object: source})
+	info, err := s.client.StatObject(ctx, s.cfg.Bucket, source, minio.StatObjectOptions{})
+	if err != nil {
+		return err
+	}
+	dst, src := minio.CopyDestOptions{Bucket: s.cfg.Bucket, Object: target}, minio.CopySrcOptions{Bucket: s.cfg.Bucket, Object: source}
+	if info.Size > maxCopy {
+		_, err = s.client.ComposeObject(ctx, dst, src) // in parts
+	} else {
+		_, err = s.client.CopyObject(ctx, dst, src)
+	}
 	return err
 }
 
