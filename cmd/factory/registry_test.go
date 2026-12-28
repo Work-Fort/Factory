@@ -436,18 +436,9 @@ func TestLimits(t *testing.T) {
 		})
 		_, err := feed.Write([]byte("x"))
 		must(t, err)
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			res := f.v2("GET", "/v2/a/x/tags/list", token, nil, nil)
-			if res.code == 429 {
-				if res.header.Get("Retry-After") == "" {
-					t.Error("it doesn't say when to try again")
-				}
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the slot is not counted")
-			}
+		f.waitForTransfer() // before asking for a slot, which could take the only one
+		if res := f.want(f.v2("GET", "/v2/a/x/tags/list", token, nil, nil), 429); res.header.Get("Retry-After") == "" {
+			t.Error("it doesn't say when to try again")
 		}
 		must(t, feed.Close())
 		wg.Wait()
@@ -725,11 +716,7 @@ func TestListenersAndShutdown(t *testing.T) {
 	}()
 	_, err := feed.Write([]byte("begun"))
 	must(t, err)
-	for deadline := time.Now().Add(10 * time.Second); !bytes.Contains(f.v2("GET", "/metrics", "", nil, nil).body, []byte("factory_transfers 1")); {
-		if time.Now().After(deadline) {
-			t.Fatal("the upload has not begun")
-		}
-	}
+	f.waitForTransfer()
 	go func() {
 		time.Sleep(200 * time.Millisecond)
 		_, _ = feed.Write([]byte(" and ended"))

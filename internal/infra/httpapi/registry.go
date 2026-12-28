@@ -17,10 +17,6 @@ import (
 	"github.com/Work-Fort/Factory/internal/domain"
 )
 
-// stallTimeout is how long a transfer may stand still. A whole one has no time
-// limit, as blobs can be large.
-const stallTimeout = time.Minute
-
 const maxTags = 1000
 
 // The error codes of the distribution specification.
@@ -207,26 +203,8 @@ func (l *listener) refuse(w http.ResponseWriter, r *http.Request, err error, sco
 }
 
 // body reads the request, and gives up when nothing arrives for a while.
-func (q *request) body() (io.Reader, func()) {
-	c := http.NewResponseController(q.w)
-	return stallReader{q.r.Body, c.SetReadDeadline}, func() { _ = c.SetReadDeadline(time.Time{}) }
-}
-
-// stallReader puts the deadline off at every read. A connection that has no
-// deadlines goes without.
-type stallReader struct {
-	io.Reader
-	deadline func(time.Time) error
-}
-
-func (s stallReader) Read(p []byte) (int, error) {
-	_ = s.deadline(time.Now().Add(stallTimeout))
-	return s.Reader.Read(p)
-}
-
-type stallSeeker struct {
-	stallReader
-	io.Seeker
+func (q *request) body() io.Reader {
+	return stallReader{q.r.Body, http.NewResponseController(q.w).SetReadDeadline, q.stallTimeout()}
 }
 
 func (q *request) uploadLocation(u domain.Upload) {
@@ -310,9 +288,7 @@ func (q *request) patchUpload() error {
 	if err != nil {
 		return err
 	}
-	body, done := q.body()
-	defer done()
-	u, err := q.Registry.Append(q.r.Context(), q.target, q.ref, start, body)
+	u, err := q.Registry.Append(q.r.Context(), q.target, q.ref, start, q.body())
 	if err != nil {
 		if errors.Is(err, domain.ErrOffset) {
 			q.uploadLocation(u)
@@ -337,9 +313,7 @@ func (q *request) finishUpload() error {
 }
 
 func (q *request) finish(id string, start *int64, d domain.Digest) error {
-	body, done := q.body()
-	defer done()
-	if err := q.Registry.Finish(q.r.Context(), q.target, id, start, body, d); err != nil {
+	if err := q.Registry.Finish(q.r.Context(), q.target, id, start, q.body(), d); err != nil {
 		return err
 	}
 	q.created("blobs", d)
@@ -394,7 +368,7 @@ func (q *request) getBlob() error {
 	describe()
 	c := http.NewResponseController(q.w)
 	defer func() { _ = c.SetWriteDeadline(time.Time{}) }()
-	http.ServeContent(q.w, q.r, "", time.Time{}, stallSeeker{stallReader{got.Content, c.SetWriteDeadline}, got.Content})
+	http.ServeContent(q.w, q.r, "", time.Time{}, stallSeeker{stallReader{got.Content, c.SetWriteDeadline, q.stallTimeout()}, got.Content})
 	return nil
 }
 
@@ -430,10 +404,8 @@ func (q *request) getManifest() error {
 }
 
 func (q *request) putManifest() error {
-	body, done := q.body()
-	defer done()
 	mediaType, _, _ := strings.Cut(q.r.Header.Get("Content-Type"), ";")
-	m, err := q.Registry.PutManifest(q.r.Context(), q.target, q.ref, strings.TrimSpace(mediaType), body)
+	m, err := q.Registry.PutManifest(q.r.Context(), q.target, q.ref, strings.TrimSpace(mediaType), q.body())
 	if err != nil {
 		return err
 	}

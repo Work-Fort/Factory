@@ -277,6 +277,18 @@ func (f *factory) v2(method, path, token string, header map[string]string, body 
 	return res
 }
 
+// waitForTransfer returns when one request holds a slot. Asking for the metrics
+// needs none.
+func (f *factory) waitForTransfer() {
+	f.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !bytes.Contains(f.v2("GET", "/metrics", "", nil, nil).body, []byte("factory_transfers 1")); {
+		if time.Now().After(deadline) {
+			f.Fatal("no transfer has begun")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func (f *factory) want(res response, code int) response {
 	f.Helper()
 	if res.code != code {

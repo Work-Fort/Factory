@@ -35,6 +35,8 @@ type API struct {
 	FactoryID   domain.FactoryID
 	Service     string // the audience of registry tokens
 	Version     string
+	// StallTimeout is how long a transfer may stand still; 0 is a minute.
+	StallTimeout time.Duration
 }
 
 // Listener is what differs between them.
@@ -66,7 +68,7 @@ func (a *API) Server(l Listener) *http.Server {
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "not found") })
 	return &http.Server{
 		Addr:              l.Addr,
-		Handler:           a.Metrics.count(mux, http.NewCrossOriginProtection().Handler(mux)),
+		Handler:           a.Metrics.count(mux, a.bodyDeadline(http.NewCrossOriginProtection().Handler(mux))),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
