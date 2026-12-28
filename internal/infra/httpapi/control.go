@@ -154,7 +154,7 @@ func decode(r *http.Request, v any) error {
 func (l *listener) controlRoutes(mux *http.ServeMux) {
 	handle := func(pattern string, run func(*http.Request, domain.Caller) (answer, error)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			caller, err := l.caller(r)
+			caller, err := l.caller(r, false)
 			var a answer
 			if err == nil {
 				r.Body = http.MaxBytesReader(w, r.Body, maxControlBody)

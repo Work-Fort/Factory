@@ -354,6 +354,17 @@ func TestTokensAreGoodForOneAPIOnly(t *testing.T) {
 		must(t, err)
 		f.want(res, 401)
 
+		// The control API takes nothing that a browser would send on its own.
+		basic := &http.Request{Header: http.Header{}}
+		basic.SetBasicAuth("x", key)
+		res, err = f.request("GET", f.url+"/api/v1/namespaces", basic.Header.Get("Authorization"), nil, nil)
+		must(t, err)
+		f.want(res, 401)
+		res, err = f.request("POST", f.url+"/api/v1/namespaces", "Bearer "+key,
+			map[string]string{"Sec-Fetch-Site": "cross-site", "Content-Type": "application/json"}, []byte(`{"slug":"evil"}`))
+		must(t, err)
+		f.want(res, 403)
+
 		// The OAuth2 form of the exchange.
 		form := "grant_type=password&username=x&scope=repository:a/x:pull&password=" + key
 		res = f.want(f.v2("POST", "/v2/token", "", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, []byte(form)), 200)

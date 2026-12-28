@@ -34,7 +34,7 @@ func (l *listener) token(w http.ResponseWriter, r *http.Request) {
 		}
 		caller, err = l.Credentials.SignIn(r.Context(), r.PostForm.Get("password"))
 	} else {
-		caller, err = l.caller(r)
+		caller, err = l.caller(r, true)
 	}
 	if err != nil {
 		code, msg := statusOf(r, err)

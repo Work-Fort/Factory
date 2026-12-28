@@ -63,9 +63,9 @@ func (m *Metrics) handler() http.Handler {
 	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
 }
 
-// count records what mux answers. Labels come from fixed sets, so made-up paths
+// count records what next answers, by the route of mux. Labels come from fixed sets, so made-up paths
 // and methods can't add series.
-func (m *Metrics) count(mux *http.ServeMux) http.Handler {
+func (m *Metrics) count(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		_, route := mux.Handler(r)
@@ -85,7 +85,7 @@ func (m *Metrics) count(mux *http.ServeMux) http.Handler {
 			m.requests.WithLabelValues(route, method, strconv.Itoa(rec.status)).Inc()
 			m.duration.WithLabelValues(route).Observe(time.Since(start).Seconds())
 		}()
-		mux.ServeHTTP(rec, r)
+		next.ServeHTTP(rec, r)
 	})
 }
 

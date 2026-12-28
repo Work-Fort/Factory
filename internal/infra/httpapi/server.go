@@ -66,7 +66,7 @@ func (a *API) Server(l Listener) *http.Server {
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "not found") })
 	return &http.Server{
 		Addr:              l.Addr,
-		Handler:           a.Metrics.count(mux),
+		Handler:           a.Metrics.count(mux, http.NewCrossOriginProtection().Handler(mux)),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
@@ -75,13 +75,14 @@ func (a *API) Server(l Listener) *http.Server {
 }
 
 // caller signs a caller in, for everything but /v2/ itself. Credentials that
-// were sent count before the client certificate.
-func (l *listener) caller(r *http.Request) (domain.Caller, error) {
+// were sent count before the client certificate. Only the token exchange takes
+// basic authentication: browsers would send it on their own.
+func (l *listener) caller(r *http.Request, basic bool) (domain.Caller, error) {
 	scheme, value, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	switch {
 	case strings.EqualFold(scheme, "Bearer"):
 		return l.Credentials.SignIn(r.Context(), strings.TrimSpace(value))
-	case strings.EqualFold(scheme, "Basic"):
+	case basic && strings.EqualFold(scheme, "Basic"):
 		// The secret says whose it is, so the user name can be anything.
 		_, secret, _ := r.BasicAuth()
 		return l.Credentials.SignIn(r.Context(), secret)
