@@ -133,6 +133,18 @@ export function Trouble(props: { answer: Answer<unknown>; reload: () => void }) 
 }
 
 /**
+ * Puts the focus in a dialog that has just opened. It looks for a place itself,
+ * but components that were made together with it can't take the focus yet then.
+ */
+function focusIn(dialog: HTMLElement) {
+  const wanted = dialog.querySelector<HTMLElement>('[autofocus]');
+  if (wanted) return wanted.focus();
+  const now = document.activeElement;
+  if (now && now !== dialog && dialog.contains(now) && now.closest('form')) return;
+  dialog.querySelector<HTMLElement>('form :is(input, select, textarea), form void-button')?.focus();
+}
+
+/**
  * A dialog that does one thing. It stays open with the reason when that fails,
  * and closes once it is done. Nothing happens when it is cancelled.
  */
@@ -172,7 +184,10 @@ export function ActionDialog(props: {
     }
   };
   return (
-    <void-dialog prop:open={true} ref={on('void-close', () => props.onClose())}>
+    <void-dialog
+      prop:open={true}
+      ref={[on('void-close', () => props.onClose()), on('void-open', (_, el) => requestAnimationFrame(() => focusIn(el)))]}
+    >
       <form onSubmit={submit}>
         <void-dialog-title>{props.title}</void-dialog-title>
         <void-dialog-body>

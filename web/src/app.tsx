@@ -51,23 +51,25 @@ export function App(props: { client: Client; fort?: string; route?: string }) {
           <p>Container images, who may use them, and where they are stored.</p>
         </void-page-head>
         <nav aria-label="Factory">
-          <void-nav-links>
-            <Link to={{ view: 'registry' }} current={['registry', 'namespace', 'repository'].includes(view())}>
-              Registry
-            </Link>
-            <Link to={{ view: 'grants' }} current={view() === 'grants'}>
-              Grants
-            </Link>
-            <Link to={{ view: 'keys' }} current={view() === 'keys'}>
-              API keys
-            </Link>
-            <Link to={{ view: 'cleanup' }} current={view() === 'cleanup'}>
-              Clean up
-            </Link>
-            <Link to={{ view: 'storage' }} current={view() === 'storage'}>
-              Storage and backup
-            </Link>
-          </void-nav-links>
+          <void-scroll-area orientation="horizontal">
+            <void-nav-links>
+              <Link to={{ view: 'registry' }} current={['registry', 'namespace', 'repository'].includes(view())}>
+                Registry
+              </Link>
+              <Link to={{ view: 'grants' }} current={view() === 'grants'}>
+                Grants
+              </Link>
+              <Link to={{ view: 'keys' }} current={view() === 'keys'}>
+                API keys
+              </Link>
+              <Link to={{ view: 'cleanup' }} current={view() === 'cleanup'}>
+                Clean up
+              </Link>
+              <Link to={{ view: 'storage' }} current={view() === 'storage'}>
+                Storage and backup
+              </Link>
+            </void-nav-links>
+          </void-scroll-area>
         </nav>
         <Switch>
           <Match when={view() === 'registry'}>

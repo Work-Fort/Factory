@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: Apache-2.0
+// The Void components aren't loaded here: their events are sent by hand.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { StorageStatus } from '../src/client';
+import { manifest, mount, unmount } from '../src/index';
+
+const status = (more: Partial<StorageStatus> = {}): StorageStatus => ({
+  storage_mode: 'dual',
+  encrypt_remote_blobs: false,
+  encryption_configured: true,
+  active_key_id: '2026-01',
+  total_blobs: 30,
+  total_bytes: 30 * 1024 ** 3,
+  encrypted_blobs: 0,
+  encrypted_bytes: 0,
+  plaintext_remote_blobs: 20,
+  plaintext_remote_bytes: 20 * 1024 ** 3,
+  unsynced_blobs: 10,
+  unsynced_bytes: 10 * 1024 ** 3,
+  pending_blobs: 0,
+  pending_bytes: 0,
+  pending_encrypt_blobs: 0,
+  pending_decrypt_blobs: 0,
+  failed_replications: 0,
+  oldest_age_seconds: 0,
+  stalled: false,
+  pending_plaintext_removals: 0,
+  failed_plaintext_removals: 0,
+  durability_incidents: 0,
+  ...more,
+});
+const encrypted = { encrypted_blobs: 7, encrypted_bytes: 7 * 1024 ** 3, plaintext_remote_blobs: 23, unsynced_blobs: 0, unsynced_bytes: 0 };
+
+interface Call {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+let el: HTMLElement;
+let now: StorageStatus;
+let calls: Call[];
+let answer: (call: Call) => unknown;
+
+const settle = () => vi.advanceTimersByTimeAsync(50);
+const text = () => el.textContent!.replace(/\s+/g, ' ');
+const changes = () => calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.path, c.body]);
+const dialog = () => el.querySelector('void-dialog');
+const dialogText = () => dialog()?.textContent!.replace(/\s+/g, ' ') ?? '';
+const send = (on: Element, type: string, detail?: unknown) => {
+  on.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, cancelable: true }));
+  return settle();
+};
+const button = (name: string, within: Element = el) => {
+  const found = [...within.querySelectorAll('void-button')].find((b) => b.textContent!.trim() === name);
+  if (!found) throw new Error(`no button ${name} in ${text()}`);
+  return found as HTMLElement & { disabled: boolean };
+};
+const press = (name: string, within?: Element) => send(button(name, within), 'void-click');
+const submit = () => send(dialog()!.querySelector('form')!, 'submit');
+const flip = () => el.querySelector('void-switch') as HTMLElement & { checked: boolean; disabled: boolean };
+
+async function open(route: string) {
+  mount(el, { fort: 'home', apiBase: '/forts/home/api/factory/', connected: true, route: `/forts/home/factory${route}` });
+  await settle();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-28T12:00:00Z') });
+  el = document.body.appendChild(document.createElement('div'));
+  now = status();
+  calls = [];
+  answer = ({ method, path, body }) => {
+    if (path === '/storage/status') return now;
+    if (path === '/storage/decrypt') {
+      now = { ...now, pending_decrypt_blobs: now.encrypted_blobs };
+      return { queued_blobs: now.encrypted_blobs, queued_bytes: now.encrypted_bytes };
+    }
+    if (path === '/storage/hydrate') return { queued_blobs: 3, queued_bytes: 3072 };
+    if (path === '/settings') {
+      if (method === 'PATCH') now = { ...now, ...(body as Partial<StorageStatus>) };
+      return {
+        storage_mode: now.storage_mode,
+        encrypt_remote_blobs: now.encrypt_remote_blobs,
+        replication_concurrency: 4,
+        hydration_concurrency: 4,
+        replication_stall_age_seconds: 1800,
+        ...(body as object),
+      };
+    }
+    return [404, { code: 'FACTORY_ERROR_CODE_NAMESPACE_NOT_FOUND', message: 'not found' }];
+  };
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    expect(url).toMatch(/^\/forts\/home\/api\/factory\/api\/v1\//);
+    expect(Object.keys(init.headers!)).not.toContain('Authorization');
+    const call = {
+      method: init.method!,
+      path: url.replace('/forts/home/api/factory/api/v1', ''),
+      body: init.body ? JSON.parse(init.body as string) : undefined,
+    };
+    calls.push(call);
+    const got = answer(call);
+    const [code, body] = Array.isArray(got) ? got : [200, got];
+    return new Response(code === 204 ? null : JSON.stringify(body), { status: code });
+  });
+});
+
+afterEach(() => {
+  unmount(el);
+  el.remove();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  window.history.replaceState(null, '', '/');
+});
+
+describe('the module', () => {
+  it('says the same as /ui/health', () => {
+    expect(manifest).toEqual({ name: 'factory', label: 'Factory', route: '/factory', display: 'nav' });
+  });
+
+  it('asks nothing more once it is unmounted', async () => {
+    await open('/storage');
+    const before = calls.length;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(calls.length).toBeGreaterThan(before);
+    unmount(el);
+    const after = calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls.length).toBe(after);
+    expect(el.textContent).toBe('');
+  });
+});
+
+describe('the status', () => {
+  it('shows incidents and stalls', async () => {
+    now = status({ durability_incidents: 2, stalled: true, pending_blobs: 5, failed_replications: 1 });
+    await open('/storage');
+    expect(el.querySelector('void-alert[color=error]')!.textContent).toContain('missing 2 times');
+    expect(text()).toContain('Replication stalled');
+  });
+
+  it('says why it is not shown', async () => {
+    answer = () => [403, { code: 'FACTORY_ERROR_CODE_PERMISSION_DENIED', message: 'only a service admin may do this' }];
+    await open('/storage');
+    expect(text()).toContain('No permission');
+    expect(text()).toContain('only a service admin may do this');
+    expect(el.querySelector('void-switch')).toBeNull();
+  });
+});
+
+describe('the encryption switch', () => {
+  it.each([
+    [{ encryption_configured: false }, 'the service has no encryption keys'],
+    [{ storage_mode: 's3' as const }, 'object storage has the only copy'],
+    [{ storage_mode: 'local' as const }, 'without an offsite backup'],
+  ])('is off limits with %o', async (more, why) => {
+    now = status(more);
+    await open('/storage');
+    expect(flip().disabled).toBe(true);
+    expect(text()).toContain(why);
+    expect(text()).toContain('Direct downloads from R2 (307) are disabled');
+  });
+
+  it('changes nothing when turning it on is cancelled', async () => {
+    await open('/storage');
+    flip().checked = true;
+    await send(flip(), 'void-change', { checked: true });
+    expect(dialogText()).toContain('30 blobs (30 GiB) will be encrypted');
+    expect(dialogText()).toContain('30 write requests');
+    expect(flip().checked).toBe(false);
+    await press('Cancel');
+    expect(dialog()).toBeNull();
+    expect(changes()).toEqual([]);
+  });
+
+  it('turns on once confirmed, and shows progress and failures', async () => {
+    await open('/storage');
+    await send(flip(), 'void-change', { checked: true });
+    await submit();
+    expect(changes()).toEqual([['PATCH', '/settings', { encrypt_remote_blobs: true }]]);
+    expect(dialog()).toBeNull();
+    expect(flip().checked).toBe(true);
+    now = { ...now, encrypted_blobs: 12, plaintext_remote_blobs: 8, failed_replications: 2 };
+    await vi.advanceTimersByTimeAsync(5_100);
+    const bar = el.querySelector('void-progress') as HTMLElement & { value: number; max: number };
+    expect([bar.value, bar.max]).toEqual([12, 30]);
+    expect(text()).toContain('12 of 30 blobs encrypted');
+    expect(text()).toContain('2 copies and 0 deletions failed');
+  });
+
+  it('stays open with the reason when the service refuses', async () => {
+    await open('/storage');
+    const usual = answer;
+    answer = (c) => (c.method === 'PATCH' ? [409, { message: 'a collection is running' }] : usual(c));
+    await send(flip(), 'void-change', { checked: true });
+    await submit();
+    expect(dialogText()).toContain('a collection is running');
+    expect(flip().checked).toBe(false);
+  });
+
+  it('stays on when turning it off is cancelled', async () => {
+    now = status({ ...encrypted, encrypt_remote_blobs: true });
+    await open('/storage');
+    await send(flip(), 'void-change', { checked: false });
+    await press('Cancel');
+    expect(changes()).toEqual([]);
+    expect(flip().checked).toBe(true);
+  });
+
+  it.each(['the button', 'closing the dialog'])('keeps existing backups encrypted by %s', async (how) => {
+    now = status({ ...encrypted, encrypt_remote_blobs: true });
+    await open('/storage');
+    await send(flip(), 'void-change', { checked: false });
+    await submit();
+    expect(dialogText()).toContain('Converting affects 7 encrypted backups (7 GiB)');
+    expect(dialogText()).toContain('lose their encryption at rest');
+    if (how === 'the button') await press('Keep existing backups encrypted');
+    else await send(dialog()!, 'void-close', { reason: 'escape' });
+    expect(dialog()).toBeNull();
+    expect(changes()).toEqual([['PATCH', '/settings', { encrypt_remote_blobs: false }]]);
+    expect(flip().checked).toBe(false);
+    expect(text()).toContain('7 encrypted backups (7 GiB) remain');
+    expect(text()).toContain('Direct R2 downloads remain unavailable for these blobs');
+  });
+
+  it('offers no conversion when nothing is encrypted', async () => {
+    now = status({ encrypt_remote_blobs: true });
+    await open('/storage');
+    await send(flip(), 'void-change', { checked: false });
+    await submit();
+    expect(dialog()).toBeNull();
+    expect(text()).not.toContain('remain');
+  });
+
+  it('converts later, only with an explicit confirmation', async () => {
+    now = status(encrypted);
+    await open('/storage');
+    await press('Convert existing backups to plaintext');
+    await submit();
+    expect(changes()).toEqual([]);
+    await send(dialog()!.querySelector('void-checkbox')!, 'void-change', { checked: true });
+    await submit();
+    expect(changes()).toEqual([['POST', '/storage/decrypt', { confirm: true }]]);
+    expect(dialog()).toBeNull();
+    expect(text()).toContain('23 of 30 backups are plaintext');
+    expect(el.querySelector('void-progress')).not.toBeNull();
+  });
+
+  it('fetches missing blobs once confirmed', async () => {
+    await open('/storage');
+    await press('Hydrate missing local blobs');
+    expect(changes()).toEqual([]);
+    await submit();
+    expect(changes()).toEqual([['POST', '/storage/hydrate', undefined]]);
+    expect(text()).toContain('Fetching 3 blobs (3 KiB)');
+  });
+});
+
+describe('the settings', () => {
+  it('sends only what was changed', async () => {
+    await open('/storage');
+    const field = [...el.querySelectorAll('void-field')].find((f) => f.getAttribute('label') === 'Uploads at a time')!;
+    await send(field.querySelector('void-input')!, 'void-input', { value: '33' });
+    expect(button('Save settings').disabled).toBe(true);
+    await send(field.querySelector('void-input')!, 'void-input', { value: '8' });
+    await send(button('Save settings').closest('form')!, 'submit');
+    expect(changes()).toEqual([['PATCH', '/settings', { replication_concurrency: 8 }]]);
+  });
+});
+
+describe('a list', () => {
+  const ns = (n: number) => ({ namespace_id: `ns_${n}`, slug: `team-${n}`, quota_bytes: 0, used_bytes: 0, created_at: '2026-12-01T00:00:00Z' });
+  const query = () => new URLSearchParams(calls.at(-1)!.path.split('?')[1]);
+
+  it('is searched and cut into pages by the service', async () => {
+    answer = ({ path }) => {
+      const q = new URLSearchParams(path.split('?')[1]);
+      return q.get('q') || q.get('page_token') === 't2'
+        ? { namespaces: [ns(3)] }
+        : { namespaces: [ns(1), ns(2)], next_page_token: 't2' };
+    };
+    await open('');
+    expect(Object.fromEntries(query())).toEqual({ page_size: '25' });
+    const pager = () => el.querySelector('void-pagination') as HTMLElement & { value: number };
+    expect(pager().getAttribute('total')).toBe('2');
+    await send(pager(), 'void-change', { value: 2 });
+    expect(query().get('page_token')).toBe('t2');
+    expect(text()).toContain('team-3');
+    await send(pager(), 'void-change', { value: 1 });
+    expect(query().get('page_token')).toBeNull();
+    expect(pager().getAttribute('total')).toBe('2');
+
+    await send(pager(), 'void-change', { value: 2 });
+    await send(el.querySelector('void-input[type=search]')!, 'void-input', { value: 'x' });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(Object.fromEntries(query())).toEqual({ page_size: '25', q: 'x' });
+    expect(el.querySelector('void-pagination')).toBeNull();
+  });
+
+  it('leads to a namespace, and back', async () => {
+    answer = ({ path }) => (path.startsWith('/namespaces?') ? { namespaces: [ns(1)] } : path.includes('/repositories') ? {} : ns(1));
+    await open('');
+    window.history.replaceState(null, '', '/forts/home/factory');
+    [...el.querySelectorAll('a')].find((a) => a.textContent === 'team-1')!.click();
+    await settle();
+    expect(window.location.pathname).toBe('/forts/home/factory/namespaces/ns_1');
+    expect(text()).toContain('New repository');
+  });
+});
+
+describe('a clean-up', () => {
+  it('deletes only after a dry run and a confirmation', async () => {
+    const counts = { unreferenced_manifests: '2', unreferenced_manifest_bytes: '1024', unreferenced_blobs: '3', unreferenced_blob_bytes: '2048' };
+    answer = ({ body }) => {
+      const { mode } = body as { mode: string };
+      return { mode, ...counts, ...(mode === 'GC_MODE_SWEEP' ? { deleted_manifests: '2', deleted_blobs: '3', deleted_blob_bytes: '2048' } : {}) };
+    };
+    await open('/cleanup');
+    expect(button('Delete garbage').disabled).toBe(true);
+    await press('Dry run');
+    expect(changes()).toEqual([['POST', '/gc', { mode: 'GC_MODE_DRY_RUN' }]]);
+    await press('Delete garbage');
+    expect(dialogText()).toContain('2 manifests and 3 blobs, 3 KiB in all');
+    expect(changes().length).toBe(1);
+    await submit();
+    expect(changes()[1]).toEqual(['POST', '/gc', { mode: 'GC_MODE_SWEEP' }]);
+    expect(text()).toContain('The garbage was deleted');
+    expect(button('Delete garbage').disabled).toBe(true);
+  });
+});
+
+describe('a pin', () => {
+  it('is changed at the revision that was read', async () => {
+    const digest = `sha256:${'a'.repeat(64)}`;
+    answer = ({ method, path }) => {
+      if (method === 'PUT') return [409, { code: 'FACTORY_ERROR_CODE_STALE_REVISION', message: 'stale', current_revision: '9' }];
+      if (path.includes('/pins')) return { pins: [{ pin_name: 'production', digest, kind: 'IMAGE_PIN_KIND_DEPLOYED', revision: '7' }] };
+      return { image_repo_id: 'img_1', namespace_id: 'ns_1', name: 'x', full_name: 'a/x', quota_bytes: 0, used_bytes: 0, created_at: '2026-12-01T00:00:00Z' };
+    };
+    await open('/repositories/img_1?tab=pins');
+    await press('Edit');
+    await submit();
+    expect(changes()).toEqual([
+      ['PUT', '/repositories/img_1/pins/production', { digest, kind: 'IMAGE_PIN_KIND_DEPLOYED', note: '', expected_revision: '7' }],
+    ]);
+    expect(dialogText()).toContain('Someone else changed this meanwhile');
+  });
+});

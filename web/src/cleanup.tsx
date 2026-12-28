@@ -31,7 +31,7 @@ export function Cleanup(props: { client: Client }) {
     <void-section>
       <void-section-head>
         <h2>Clean up</h2>
-        <p>Finds what no tag or pin leads to, in all repositories. Pushes wait while it looks.</p>
+        <p>Finds what no tag or pin leads to, in all repositories. Pushes wait while it looks. It takes a grant of registry:gc on the whole service.</p>
         <void-actions>
           <Button size="sm" disabled={busy()} onPress={look}>
             {busy() ? 'Looking…' : 'Dry run'}
