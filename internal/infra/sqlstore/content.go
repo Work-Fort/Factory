@@ -133,11 +133,11 @@ func (s *Store) StaleUploads(ctx context.Context, before time.Time) ([]domain.Up
 }
 
 func scanBlob(scan func(...any) error) (b domain.Blob, err error) {
-	return b, notFound(scan(&b.Digest, &b.Size, &b.Generation, &b.RemoteSynced))
+	return b, notFound(scan(&b.Digest, &b.Size, &b.Generation, &b.Remote.Format, &b.Remote.KeyID, &b.Remote.Object))
 }
 
 func (q querier) blob(ctx context.Context, repo domain.ImageRepoID, d domain.Digest) (domain.Blob, error) {
-	return scanBlob(q.row(ctx, `SELECT digest, size, generation, remote_synced FROM blobs WHERE repo_id = ? AND digest = ?`, repo, d).Scan)
+	return scanBlob(q.row(ctx, `SELECT digest, size, generation, remote_format, remote_key_id, remote_object FROM blobs WHERE repo_id = ? AND digest = ?`, repo, d).Scan)
 }
 
 // Blob implements domain.BlobStore.
@@ -165,8 +165,9 @@ func (s *Store) DeleteBlob(ctx context.Context, repo domain.ImageRepoID, d domai
 		if err := q.use(ctx, repo, -b.Size); err != nil {
 			return err
 		}
-		if err := q.exec(ctx, `INSERT INTO blob_removals (repo_id, digest, namespace_id, size)
-			SELECT id, CAST(? AS TEXT), namespace_id, CAST(? AS BIGINT) FROM repositories WHERE id = ? ON CONFLICT DO NOTHING`, d, b.Size, repo); err != nil {
+		if err := q.exec(ctx, `INSERT INTO blob_removals (repo_id, digest, namespace_id, size, remote_object, plain_object)
+			SELECT b.repo_id, b.digest, r.namespace_id, b.size, b.remote_object, b.plain_object FROM blobs b JOIN repositories r ON r.id = b.repo_id
+			WHERE b.repo_id = ? AND b.digest = ? ON CONFLICT DO NOTHING`, repo, d); err != nil {
 			return err
 		}
 		return q.exec(ctx, `DELETE FROM blobs WHERE repo_id = ? AND digest = ?`, repo, d)
@@ -175,7 +176,7 @@ func (s *Store) DeleteBlob(ctx context.Context, repo domain.ImageRepoID, d domai
 
 // UnusedBlobs implements domain.BlobStore.
 func (s *Store) UnusedBlobs(ctx context.Context, repo domain.ImageRepoID, before time.Time) ([]domain.Blob, error) {
-	return all(ctx, s.reader(), scanBlob, `SELECT b.digest, b.size, b.generation, b.remote_synced FROM blobs b WHERE b.repo_id = ? AND b.pushed_at < ?
+	return all(ctx, s.reader(), scanBlob, `SELECT b.digest, b.size, b.generation, b.remote_format, b.remote_key_id, b.remote_object FROM blobs b WHERE b.repo_id = ? AND b.pushed_at < ?
 		AND NOT EXISTS (SELECT 1 FROM manifest_blobs m WHERE m.repo_id = b.repo_id AND m.blob = b.digest)`, repo, before.UnixMilli())
 }
 

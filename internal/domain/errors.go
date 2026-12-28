@@ -29,8 +29,12 @@ var (
 	ErrBusy                = errors.New("too many transfers under way")
 	ErrOffset              = errors.New("the chunk does not start where the upload ends")
 	ErrDigestMismatch      = errors.New("the content does not match its digest")
-	ErrUnsupportedDigest   = errors.New("unsupported or malformed digest")
-	ErrManifestInvalid     = errors.New("invalid manifest")
+	// ErrCiphertext means that encrypted content was changed, cut off or moved.
+	ErrCiphertext = errors.New("the encrypted content is not authentic")
+	// ErrHydrating means that a blob is being brought back to the disk.
+	ErrHydrating         = errors.New("the blob is being fetched from the backup: try again shortly")
+	ErrUnsupportedDigest = errors.New("unsupported or malformed digest")
+	ErrManifestInvalid   = errors.New("invalid manifest")
 	// ErrProtected means that a pin or an immutable tag keeps it as it is.
 	ErrProtected = errors.New("protected by a pin or the tag policy")
 	// ErrFenced means that a blob was deleted or pushed again meanwhile.

@@ -19,7 +19,7 @@ import (
 // fakeRemote is object storage in memory.
 type fakeRemote struct {
 	mu      sync.Mutex
-	objects map[domain.BlobKey][]byte
+	objects map[domain.RemoteKey][]byte
 
 	down     atomic.Bool                                           // nothing can be stored
 	stuck    atomic.Bool                                           // nothing can be deleted
@@ -31,7 +31,7 @@ type fakeRemote struct {
 
 var errAway = errors.New("object storage is away")
 
-func (f *fakeRemote) Put(ctx context.Context, key domain.BlobKey, size int64, r io.Reader) error {
+func (f *fakeRemote) Put(ctx context.Context, key domain.RemoteKey, size int64, r io.Reader) error {
 	f.puts.Add(1)
 	body, err := io.ReadAll(r)
 	if err != nil {
@@ -41,7 +41,7 @@ func (f *fakeRemote) Put(ctx context.Context, key domain.BlobKey, size int64, r 
 		return io.ErrUnexpectedEOF
 	}
 	if hook := f.put.Load(); hook != nil {
-		(*hook)(ctx, key)
+		(*hook)(ctx, key.BlobKey)
 	}
 	if f.down.Load() {
 		return errAway
@@ -49,20 +49,23 @@ func (f *fakeRemote) Put(ctx context.Context, key domain.BlobKey, size int64, r 
 	if err := ctx.Err(); err != nil && !f.late.Load() {
 		return err
 	}
-	f.set(key, body)
-	return ctx.Err()
-}
-
-func (f *fakeRemote) set(key domain.BlobKey, body []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.objects[key] = body
+	return ctx.Err()
+}
+
+// set and has are about the plain path.
+func (f *fakeRemote) set(key domain.BlobKey, body []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.objects[domain.RemoteKey{BlobKey: key}] = body
 }
 
 func (f *fakeRemote) has(key domain.BlobKey) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	_, ok := f.objects[key]
+	_, ok := f.objects[domain.RemoteKey{BlobKey: key}]
 	return ok
 }
 
@@ -72,16 +75,16 @@ func (f *fakeRemote) count() int {
 	return len(f.objects)
 }
 
-func (f *fakeRemote) Get(ctx context.Context, key domain.BlobKey) (io.ReadCloser, error) {
+func (f *fakeRemote) Get(ctx context.Context, key domain.RemoteKey) (io.ReadCloser, error) {
 	f.gets.Add(1)
 	if hook := f.get.Load(); hook != nil {
-		(*hook)(ctx, key)
+		(*hook)(ctx, key.BlobKey)
 	}
 	body, err := f.Read(ctx, key, 0)
 	return io.NopCloser(bytes.NewReader(body)), err
 }
 
-func (f *fakeRemote) Read(ctx context.Context, key domain.BlobKey, _ int64) ([]byte, error) {
+func (f *fakeRemote) Read(ctx context.Context, key domain.RemoteKey, _ int64) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	body, ok := f.objects[key]
@@ -91,7 +94,7 @@ func (f *fakeRemote) Read(ctx context.Context, key domain.BlobKey, _ int64) ([]b
 	return body, ctx.Err()
 }
 
-func (f *fakeRemote) Delete(_ context.Context, key domain.BlobKey) error {
+func (f *fakeRemote) Delete(_ context.Context, key domain.RemoteKey) error {
 	if f.stuck.Load() {
 		return errAway
 	}
@@ -119,12 +122,12 @@ func (f *fakeRemote) Commit(context.Context, domain.Upload, domain.BlobKey) erro
 	return errors.New("a push went straight to object storage")
 }
 
-func (f *fakeRemote) Copy(context.Context, domain.BlobKey, domain.BlobKey) error {
+func (f *fakeRemote) Copy(context.Context, domain.RemoteKey, domain.BlobKey) error {
 	return errors.New("a mount went to object storage")
 }
 
-func (f *fakeRemote) SignedURL(_ context.Context, key domain.BlobKey, _ time.Duration) (string, error) {
-	return "https://storage.example/" + string(key.Digest), nil
+func (f *fakeRemote) SignedURL(_ context.Context, key domain.RemoteKey, _ time.Duration) (string, error) {
+	return "https://storage.example/" + string(key.Digest) + key.Object, nil
 }
 
 // hold makes a hook that stops there until the transfer is cancelled or the test
@@ -223,7 +226,7 @@ func (b *bench) removals() int {
 // eachDual runs test with both storages in use.
 func eachDual(t *testing.T, test func(b *bench, remote *fakeRemote)) {
 	eachBench(t, func(b *bench) {
-		remote := &fakeRemote{objects: map[domain.BlobKey][]byte{}}
+		remote := &fakeRemote{objects: map[domain.RemoteKey][]byte{}}
 		b.registry.Remote = remote
 		must(b.T, b.registry.Start(b.Context()))
 		must(b.T, b.setMode(domain.StorageDual))
@@ -320,17 +323,17 @@ func TestSlowReplicationIsFenced(t *testing.T) {
 		}
 		// Pushed over it, without a deletion: the upload under way doesn't count.
 		must(b.T, b.blob("x"))
-		if err := b.db.MarkBlobReplicated(ctx, key, second.Generation); !errors.Is(err, domain.ErrFenced) {
+		if err := b.db.MarkBlobReplicated(ctx, key, second.Generation, domain.RemoteCopy{Format: domain.RemotePlain}); !errors.Is(err, domain.ErrFenced) {
 			b.Errorf("an old generation was marked: %v", err)
 		}
-		if got, _ := b.db.Blob(ctx, b.repo.ID, key.Digest); got.RemoteSynced || b.status().Backlog.Blobs != 1 {
+		if got, _ := b.db.Blob(ctx, b.repo.ID, key.Digest); got.RemoteSynced() || b.status().Backlog.Blobs != 1 {
 			b.Errorf("the new push counts as replicated: %+v", got)
 		}
 		goOn()
 		b.synced()
 		got, err := b.db.Blob(ctx, b.repo.ID, key.Digest)
 		must(b.T, err)
-		if !got.RemoteSynced || !remote.has(key) || b.status().Replications != (Results{OK: 1, Fenced: 2}) {
+		if !got.RemoteSynced() || !remote.has(key) || b.status().Replications != (Results{OK: 1, Fenced: 2}) {
 			b.Errorf("blob %+v, status %+v", got, b.status())
 		}
 	})
@@ -605,7 +608,7 @@ func TestStorageModes(t *testing.T) {
 			}
 		}
 		// Object storage is configured later: that alone changes nothing.
-		remote := &fakeRemote{objects: map[domain.BlobKey][]byte{}}
+		remote := &fakeRemote{objects: map[domain.RemoteKey][]byte{}}
 		b.registry.Remote = remote
 		must(b.T, b.registry.Start(ctx))
 		stop := b.transfer()
@@ -676,7 +679,7 @@ func TestFirstStart(t *testing.T) {
 					b.lose("old")
 				}
 				if c.remote {
-					b.registry.Remote = &fakeRemote{objects: map[domain.BlobKey][]byte{}}
+					b.registry.Remote = &fakeRemote{objects: map[domain.RemoteKey][]byte{}}
 				}
 				for range 2 {
 					must(b.T, b.registry.Start(ctx))
@@ -684,7 +687,7 @@ func TestFirstStart(t *testing.T) {
 					must(b.T, err)
 					got, err := b.db.Blob(ctx, b.repo.ID, sum("old"))
 					must(b.T, err)
-					if s.StorageMode != c.want || got.RemoteSynced != c.synced {
+					if s.StorageMode != c.want || got.RemoteSynced() != c.synced {
 						b.Fatalf("mode %q, blob %+v", s.StorageMode, got)
 					}
 				}

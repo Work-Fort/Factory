@@ -51,12 +51,19 @@ type transfers struct {
 	mu     sync.Mutex
 	active map[*transfer]bool
 	closed map[*scope]bool // being deleted: nothing may begin
-	wanted map[domain.BlobKey]int64
-	order  []domain.BlobKey // of wanted
+	wanted map[domain.BlobKey]wish
+	pulled []domain.BlobKey // of wanted, those that someone waits for
+	others []domain.BlobKey // and those that are only to be there again
+}
+
+// wish is a blob to be fetched to the disk.
+type wish struct {
+	generation int64
+	pulled     bool
 }
 
 func newTransfers() *transfers {
-	return &transfers{wake: make(chan struct{}, 1), active: map[*transfer]bool{}, closed: map[*scope]bool{}, wanted: map[domain.BlobKey]int64{}}
+	return &transfers{wake: make(chan struct{}, 1), active: map[*transfer]bool{}, closed: map[*scope]bool{}, wanted: map[domain.BlobKey]wish{}}
 }
 
 func (t *transfers) nudge() {
@@ -70,22 +77,34 @@ func (t *transfers) nudge() {
 // pulled again.
 const maxWanted = 4096
 
-// want asks for a blob to be fetched to the disk, once however often it is asked.
+// want asks for a blob to be fetched to the disk because it was pulled, once
+// however often it is asked. Such blobs go before those of restore.
 func (t *transfers) want(key domain.BlobKey, generation int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for a := range t.active {
-		if a.key == key && a.to == hydration {
+	if t.running(key, hydration) {
+		return
+	}
+	if !t.wanted[key].pulled {
+		if len(t.pulled) >= maxWanted {
 			return
 		}
+		t.pulled = append(t.pulled, key)
 	}
-	if _, known := t.wanted[key]; !known {
-		if len(t.order) >= maxWanted {
-			return
-		}
-		t.order = append(t.order, key)
+	t.wanted[key] = wish{generation, true}
+	t.nudge()
+}
+
+// restore asks for a blob to be fetched to the disk when no pull waits for one.
+// There is no limit, since an admin asks for all of them at once.
+func (t *transfers) restore(key domain.BlobKey, generation int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, known := t.wanted[key]; known || t.running(key, hydration) {
+		return
 	}
-	t.wanted[key] = generation
+	t.others = append(t.others, key)
+	t.wanted[key] = wish{generation, false}
 	t.nudge()
 }
 
@@ -93,13 +112,33 @@ func (t *transfers) want(key domain.BlobKey, generation int64) {
 func (t *transfers) next() (key domain.BlobKey, generation int64, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.order) == 0 {
-		return key, 0, false
+	for _, queue := range []*[]domain.BlobKey{&t.pulled, &t.others} {
+		for len(*queue) > 0 {
+			key, *queue = (*queue)[0], (*queue)[1:]
+			if w, wanted := t.wanted[key]; wanted { // or it was pulled out of turn
+				delete(t.wanted, key)
+				return key, w.generation, true
+			}
+		}
 	}
-	key, t.order = t.order[0], t.order[1:]
-	generation = t.wanted[key]
-	delete(t.wanted, key)
-	return key, generation, true
+	return key, 0, false
+}
+
+// running needs the lock.
+func (t *transfers) running(key domain.BlobKey, to direction) bool {
+	for a := range t.active {
+		if a.key == key && a.to == to {
+			return true
+		}
+	}
+	return false
+}
+
+// replicating reports whether a blob is on its way to object storage.
+func (t *transfers) replicating(key domain.BlobKey) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.running(key, replication)
 }
 
 func (t *transfers) count(to direction) (n int) {
@@ -123,10 +162,8 @@ func (t *transfers) begin(ctx context.Context, key domain.BlobKey, to direction)
 			return nil
 		}
 	}
-	for a := range t.active {
-		if a.key == key && a.to == to {
-			return nil
-		}
+	if t.running(key, to) {
+		return nil
 	}
 	out := &transfer{key: key, to: to, done: make(chan struct{})}
 	out.ctx, out.stop = context.WithCancelCause(ctx)

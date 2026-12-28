@@ -92,8 +92,11 @@ type SettingsReader interface {
 type SettingsStore interface {
 	SettingsReader
 	// SaveSettings also does what a new storage mode needs, in the same step. It
-	// queues blobs that object storage lacks for StorageDual, and refuses
-	// StorageS3 with ErrInUse while there are any.
+	// queues blobs that object storage lacks for StorageDual, and with
+	// EncryptRemoteBlobs also those that it has in plain. Without, it takes back
+	// what was still to be encrypted, and leaves encrypted copies as they are. It
+	// refuses StorageS3 with ErrInUse while object storage lacks a blob, or has it
+	// encrypted.
 	SaveSettings(ctx context.Context, s Settings) error
 }
 
@@ -106,7 +109,8 @@ type UploadStore interface {
 	DeleteUpload(ctx context.Context, id string) error
 	// FinishUpload turns the upload into a blob of its repository, of a new
 	// generation. Its bytes must be durable. With StorageDual it queues the
-	// replication in the same step.
+	// replication in the same step. A copy that object storage has of the same
+	// blob stays on record until then.
 	FinishUpload(ctx context.Context, u Upload, d Digest) error
 	// StaleUploads returns uploads that nothing has arrived for since before.
 	StaleUploads(ctx context.Context, before time.Time) ([]Upload, error)
@@ -200,7 +204,26 @@ type GarbageStore interface {
 	// BlobRemovalPending says whether the bytes are still to be deleted. A blob
 	// that was pushed again is no longer removed.
 	BlobRemovalPending(ctx context.Context, key BlobKey) (bool, error)
+	// BlobRemovalDone also forgets its ObjectRemovals.
 	BlobRemovalDone(ctx context.Context, key BlobKey) error
+	// RemovedObjects names what object storage may have of a blob that is to be
+	// removed, besides its plain path.
+	RemovedObjects(ctx context.Context, key BlobKey) ([]string, error)
+
+	// ObjectRemovals are the objects that nothing needs, of all blobs.
+	ObjectRemovals(ctx context.Context) ([]ObjectRemoval, error)
+	// ObjectRemovalsOf are those of one blob.
+	ObjectRemovalsOf(ctx context.Context, key BlobKey) ([]ObjectRemoval, error)
+	ObjectRemovalPending(ctx context.Context, key RemoteKey) (bool, error)
+	ObjectRemovalDone(ctx context.Context, key RemoteKey) error
+	ObjectRemovalFailed(ctx context.Context, key RemoteKey, cause string) error
+}
+
+// ObjectRemoval is an object that is to be deleted though its blob may live on:
+// another copy took its place, or its upload was never recorded as done.
+type ObjectRemoval struct {
+	RemoteKey
+	Format RemoteFormat
 }
 
 // BlobKey says where a blob's bytes are, by immutable IDs only.
@@ -210,12 +233,37 @@ type BlobKey struct {
 	Digest      Digest
 }
 
-// Replication is a blob that object storage doesn't have yet.
+// RemoteKey names one object of a blob in object storage.
+type RemoteKey struct {
+	BlobKey
+	Object string // as in RemoteCopy
+}
+
+// Replication is a blob that object storage doesn't have yet, or not as Target.
 type Replication struct {
 	BlobKey
 	Size       int64
 	Generation int64
+	Target     RemoteFormat
 	Attempts   int // that failed
+}
+
+// Amount is a number of blobs and their size.
+type Amount struct{ Blobs, Bytes int64 }
+
+// Holdings are the live blobs, by what object storage really has of them.
+type Holdings struct {
+	Total, Encrypted, Plain, Unsynced Amount
+	// PlainRemovals are the plain objects that are still to be deleted, and
+	// FailedPlainRemovals those of them where that failed.
+	PlainRemovals, FailedPlainRemovals int64
+}
+
+// StoredBlob is a blob that object storage has.
+type StoredBlob struct {
+	BlobKey
+	Size       int64
+	Generation int64
 }
 
 // Backlog is what waits to be replicated.
@@ -223,6 +271,9 @@ type Backlog struct {
 	Blobs  int64
 	Bytes  int64
 	Oldest time.Time // since when the first of them waits; zero without any
+	// Encrypt counts those to be encrypted, Decrypt the encrypted ones that are to
+	// become plain, and Failed those whose last attempt failed.
+	Encrypt, Decrypt, Failed int64
 }
 
 // ReplicationStore keeps which blobs are still to be copied to object storage.
@@ -233,12 +284,39 @@ type ReplicationStore interface {
 	StartStorage(ctx context.Context, first StorageMode) (StorageMode, error)
 	// Replications returns up to limit that are due, the oldest first.
 	Replications(ctx context.Context, due time.Time, limit int) ([]Replication, error)
-	// MarkBlobReplicated fails with ErrFenced unless the blob is still there at
-	// that generation.
-	MarkBlobReplicated(ctx context.Context, key BlobKey, generation int64) error
+	// BeginReplication chooses the object for an attempt, and records that it may
+	// exist from now on. It fails with ErrFenced if the blob is no longer there at
+	// that generation, and with ErrNotFound if it no longer waits for that target.
+	BeginReplication(ctx context.Context, r Replication, keyID string) (RemoteCopy, error)
+	// MarkBlobReplicated puts to in the place of the copy that is on record, and
+	// leaves an ObjectRemoval for that one. It fails with ErrFenced unless the blob
+	// is still there at that generation and waits for a copy of that format.
+	MarkBlobReplicated(ctx context.Context, key BlobKey, generation int64, to RemoteCopy) error
 	// ReplicationFailed puts off the next attempt.
 	ReplicationFailed(ctx context.Context, r Replication, next time.Time, cause string) error
 	Backlog(ctx context.Context) (Backlog, error)
+	Holdings(ctx context.Context) (Holdings, error)
+	// RemoteKeyIDs names the keys that the encrypted copies of live blobs need.
+	RemoteKeyIDs(ctx context.Context) ([]string, error)
+	// QueueDecryption queues every encrypted copy to be replaced by a plain one,
+	// and says how many wait for that. It fails with ErrInUse unless the mode is
+	// StorageDual without EncryptRemoteBlobs.
+	QueueDecryption(ctx context.Context) (Amount, error)
+	// StoredBlobs returns the live blobs that object storage has.
+	StoredBlobs(ctx context.Context) ([]StoredBlob, error)
+}
+
+// BlobCipher encrypts blobs for object storage. What it makes can only be read
+// back as the same blob of the same repository and factory.
+type BlobCipher interface {
+	ActiveKeyID() string // of the key that Encrypt uses
+	HasKey(id string) bool
+	// Encrypt returns the encrypted form of a blob of size bytes, and its size.
+	// Reading it fails unless plaintext has exactly size bytes.
+	Encrypt(key BlobKey, size int64, plaintext io.Reader) (io.Reader, int64, error)
+	// Decrypt undoes that. It, or reading, fails with ErrCiphertext when anything
+	// was changed. Who reads must check the digest too.
+	Decrypt(key BlobKey, keyID string, ciphertext io.Reader) (io.Reader, error)
 }
 
 // UploadStaging holds the bytes of uploads until they are complete.
@@ -249,11 +327,17 @@ type UploadStaging interface {
 	Discard(ctx context.Context, u Upload) error
 }
 
-// BlobContent holds the bytes of blobs.
-type BlobContent interface {
+// BlobCommitter turns uploads into blobs.
+type BlobCommitter interface {
 	// Commit moves a complete upload to key, or fails with ErrDigestMismatch. The
-	// bytes are durable then. It may be repeated.
+	// bytes are durable then. It may be repeated. In object storage the blob is at
+	// its plain path then.
 	Commit(ctx context.Context, u Upload, key BlobKey) error
+}
+
+// BlobContent holds the bytes of blobs on the disk.
+type BlobContent interface {
+	BlobCommitter
 	Copy(ctx context.Context, from, to BlobKey) error
 	// Read returns a small blob, or fails with ErrTooLarge.
 	Read(ctx context.Context, key BlobKey, limit int64) ([]byte, error)
@@ -268,7 +352,7 @@ type BlobOpener interface {
 
 // BlobSigner signs links by which clients download from the storage directly.
 type BlobSigner interface {
-	SignedURL(ctx context.Context, key BlobKey, ttl time.Duration) (string, error)
+	SignedURL(ctx context.Context, key RemoteKey, ttl time.Duration) (string, error)
 }
 
 // StagedBlob is a checked blob that nobody can read yet.
@@ -290,12 +374,19 @@ type LocalContent interface {
 
 // RemoteContent is object storage.
 type RemoteContent interface {
-	BlobContent
+	BlobCommitter
 	BlobSigner
+	// Copy copies an object to the plain path of another blob.
+	Copy(ctx context.Context, from RemoteKey, to BlobKey) error
+	// Read returns a small object, or fails with ErrTooLarge.
+	Read(ctx context.Context, key RemoteKey, limit int64) ([]byte, error)
+	Delete(ctx context.Context, key RemoteKey) error
+	// DeleteRepository deletes every object of every blob in it.
+	DeleteRepository(ctx context.Context, ns NamespaceID, repo ImageRepoID) error
 	// Put stores size bytes of r. When it returns early, it sends no more.
-	Put(ctx context.Context, key BlobKey, size int64, r io.Reader) error
+	Put(ctx context.Context, key RemoteKey, size int64, r io.Reader) error
 	// Get fails with ErrNotFound if the object is not there.
-	Get(ctx context.Context, key BlobKey) (io.ReadCloser, error)
+	Get(ctx context.Context, key RemoteKey) (io.ReadCloser, error)
 }
 
 // TokenVerifier checks an OIDC token and names its bearer.

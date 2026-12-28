@@ -3,9 +3,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"io/fs"
 	"log/slog"
 	"math/rand/v2"
@@ -50,8 +53,37 @@ func (r *Registry) Start(ctx context.Context) error {
 	if mode != domain.StorageLocal && r.Remote == nil {
 		return fmt.Errorf("the storage mode is %q, but s3-endpoint is not set", mode)
 	}
+	if err := r.checkKeys(ctx); err != nil {
+		return err
+	}
 	if mode == domain.StorageLocal && r.Remote != nil {
 		slog.Warn("object storage is configured, but blobs are only kept on the local disk: set storage_mode to use it")
+	}
+	return nil
+}
+
+// checkKeys refuses to go on without a key that the settings or a blob need, also
+// when the encryption was turned off since.
+func (r *Registry) checkKeys(ctx context.Context) error {
+	set, err := r.Settings.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	if set.EncryptRemoteBlobs && r.Cipher == nil {
+		return errors.New("encrypt_remote_blobs is on, but s3-encryption-key-file is not set")
+	}
+	needed, err := r.Queue.RemoteKeyIDs(ctx)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, id := range needed {
+		if r.Cipher == nil || !r.Cipher.HasKey(id) {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("blobs in object storage are encrypted with the keys %q, which s3-encryption-key-file doesn't have", missing)
 	}
 	return nil
 }
@@ -68,6 +100,7 @@ type Results struct{ OK, Error, Fenced int64 }
 
 // StorageStatus is how the copies in object storage stand.
 type StorageStatus struct {
+	Holdings     domain.Holdings
 	Backlog      domain.Backlog
 	OldestAge    time.Duration // 0 without a backlog
 	Stalled      bool
@@ -89,6 +122,9 @@ func (r *Registry) StorageStatus(ctx context.Context) (StorageStatus, error) {
 	if err != nil {
 		return out, err
 	}
+	if out.Holdings, err = r.Queue.Holdings(ctx); err != nil {
+		return out, err
+	}
 	if out.Backlog, err = r.Queue.Backlog(ctx); err != nil || out.Backlog.Blobs == 0 {
 		return out, err
 	}
@@ -108,7 +144,14 @@ var errLost = errors.New("the content of the blob is lost")
 // find reads a blob from the disk. It reports false if the blob is to be read
 // from object storage instead. In the dual mode it also has it fetched then.
 func find[T any](ctx context.Context, r *Registry, set domain.Settings, key domain.BlobKey, read func(context.Context, domain.BlobKey) (T, error)) (b domain.Blob, out T, here bool, err error) {
-	if b, err = r.Blobs.Blob(ctx, key.RepoID, key.Digest); err != nil || r.mode(set) == domain.StorageS3 {
+	if b, err = r.Blobs.Blob(ctx, key.RepoID, key.Digest); err != nil {
+		return b, out, false, err
+	}
+	if r.mode(set) == domain.StorageS3 {
+		if !b.RemoteSynced() {
+			r.incident(key, "a blob is missing in object storage", "size", b.Size)
+			err = errLost
+		}
 		return b, out, false, err
 	}
 	for {
@@ -124,7 +167,7 @@ func find[T any](ctx context.Context, r *Registry, set domain.Settings, key doma
 			break
 		}
 	}
-	if !b.RemoteSynced || r.Remote == nil {
+	if !b.RemoteSynced() || r.Remote == nil {
 		r.incident(key, "a blob is missing on the disk and was never replicated", "size", b.Size)
 		return b, out, false, errLost
 	}
@@ -138,13 +181,89 @@ func (r *Registry) read(ctx context.Context, key domain.BlobKey, limit int64) ([
 	if err != nil {
 		return nil, err
 	}
-	_, body, here, err := find(ctx, r, set, key, func(ctx context.Context, key domain.BlobKey) ([]byte, error) {
+	b, body, here, err := find(ctx, r, set, key, func(ctx context.Context, key domain.BlobKey) ([]byte, error) {
 		return r.Local.Read(ctx, key, limit)
 	})
 	if err != nil || here {
 		return body, err
 	}
-	return r.Remote.Read(ctx, key, limit)
+	if b.Remote.Format == domain.RemotePlain {
+		return r.Remote.Read(ctx, domain.RemoteKey{BlobKey: key, Object: b.Remote.Object}, limit)
+	}
+	err = r.latest(ctx, key, b.Generation, func(b domain.Blob) error {
+		if b.Size > limit {
+			return domain.ErrTooLarge
+		}
+		content, err := r.open(ctx, key, b.Remote)
+		if err != nil {
+			return err
+		}
+		var out bytes.Buffer
+		err = verify(&out, content, key.Digest, b.Size)
+		body = out.Bytes()
+		return errors.Join(err, content.Close())
+	})
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// decrypted reads the plain bytes of an encrypted object, and closes the object.
+type decrypted struct {
+	io.Reader
+	io.Closer
+}
+
+// open reads the plain bytes of a copy in object storage. Only the encrypted ones
+// are checked, and those not for their length and digest.
+func (r *Registry) open(ctx context.Context, key domain.BlobKey, copy domain.RemoteCopy) (io.ReadCloser, error) {
+	if copy.Format == domain.RemoteEncrypted && r.Cipher == nil {
+		return nil, errors.New("there is no key ring to decrypt the blob with")
+	}
+	body, err := r.Remote.Get(ctx, domain.RemoteKey{BlobKey: key, Object: copy.Object})
+	if err != nil || copy.Format != domain.RemoteEncrypted {
+		return body, err
+	}
+	plain, err := r.Cipher.Decrypt(key, copy.KeyID, body)
+	if err != nil {
+		return nil, errors.Join(err, body.Close())
+	}
+	return decrypted{plain, body}, nil
+}
+
+// verify copies content to w, and fails with ErrDigestMismatch unless it is all of
+// the blob d and nothing else.
+func verify(w io.Writer, content io.Reader, d domain.Digest, size int64) error {
+	hash := d.Hash()
+	n, err := io.Copy(io.MultiWriter(w, hash), io.LimitReader(content, size+1))
+	if err == nil && (n != size || !d.Fits(hash)) {
+		err = domain.ErrDigestMismatch
+	}
+	return err
+}
+
+// latest runs do with the blob as it is on record, and once more if that failed
+// while another copy took the place of the one it used.
+func (r *Registry) latest(ctx context.Context, key domain.BlobKey, generation int64, do func(domain.Blob) error) error {
+	b, err := r.current(ctx, key, generation)
+	if err != nil {
+		return err
+	}
+	for {
+		failed := do(b)
+		if failed == nil || ctx.Err() != nil {
+			return failed
+		}
+		now, err := r.current(ctx, key, generation)
+		if err != nil {
+			return err
+		}
+		if now.Remote == b.Remote {
+			return failed
+		}
+		b = now
+	}
 }
 
 // Reconcile deletes files that belong to no blob: a process that ended between
@@ -212,7 +331,7 @@ func (r *Registry) beginTransfers(ctx context.Context, under *sync.WaitGroup) er
 		}
 		if t := r.transfers.begin(ctx, key, hydration); t != nil {
 			under.Go(func() {
-				r.hydrate(t, generation)
+				_ = r.hydrate(t, generation) // it says itself what went wrong
 				r.transfers.end(t)
 				r.transfers.nudge()
 			})
@@ -267,20 +386,18 @@ func retryAfter(attempts int) time.Duration {
 func (r *Registry) replicate(t *transfer, item domain.Replication) (recorded bool) {
 	// The blob may have gone since the queue was read. From here on, whoever
 	// deletes it stops this transfer first.
-	b, err := r.current(t.ctx, item.BlobKey, item.Generation)
-	if err == nil && b.RemoteSynced {
-		return true // the queue was read just before another transfer did this
-	}
-	if err == nil {
-		err = r.upload(t.ctx, item)
+	copy, err := r.upload(t.ctx, item)
+	if errors.Is(err, errNotWaiting) {
+		return true // the queue was read just before another transfer did this, or the settings changed
 	}
 	ctx := context.WithoutCancel(t.ctx) // what is done should be recorded
 	if err == nil {
-		err = r.Queue.MarkBlobReplicated(ctx, item.BlobKey, item.Generation)
+		err = r.Queue.MarkBlobReplicated(ctx, item.BlobKey, item.Generation, copy)
 	}
 	switch {
 	case err == nil:
 		r.counts.replicated.Add(1)
+		r.retireReplaced(ctx, item.BlobKey)
 		return true
 	case errors.Is(err, domain.ErrFenced), t.stopped():
 		r.counts.replicationsFenced.Add(1)
@@ -298,22 +415,128 @@ func (r *Registry) replicate(t *transfer, item domain.Replication) (recorded boo
 	return true
 }
 
-func (r *Registry) upload(ctx context.Context, item domain.Replication) (err error) {
-	f, err := r.Local.Open(ctx, item.BlobKey)
-	if errors.Is(err, fs.ErrNotExist) {
-		if _, err := r.current(ctx, item.BlobKey, item.Generation); err != nil {
-			return err // deleted, or pushed again
-		}
-		r.incident(item.BlobKey, "a blob is missing on the disk before it was replicated", "size", item.Size)
-		return errLost
+// retireReplaced deletes the objects of a blob that its new copy took the place
+// of. The caller holds its replication, so none of them is being written. What
+// fails, Tidy tries again.
+func (r *Registry) retireReplaced(ctx context.Context, key domain.BlobKey) {
+	replaced, err := r.Trash.ObjectRemovalsOf(ctx, key)
+	for _, m := range replaced {
+		err = errors.Join(err, r.retireObject(ctx, m))
 	}
 	if err != nil {
-		return err
+		slog.Warn("a replaced copy of a blob is still in object storage", "image_repo_id", key.RepoID, "digest", key.Digest, "err", err)
+	}
+}
+
+var errNotWaiting = errors.New("the blob doesn't wait for this")
+
+// upload makes the copy that item asks for, and returns it. Until it is recorded,
+// the copy that was there before is untouched.
+func (r *Registry) upload(ctx context.Context, item domain.Replication) (to domain.RemoteCopy, err error) {
+	b, err := r.current(ctx, item.BlobKey, item.Generation)
+	if err != nil {
+		return to, err
+	}
+	f, err := r.Local.Open(ctx, item.BlobKey)
+	if errors.Is(err, fs.ErrNotExist) {
+		if b, err = r.current(ctx, item.BlobKey, item.Generation); err != nil {
+			return to, err // deleted, or pushed again
+		}
+		if !b.RemoteSynced() {
+			r.incident(item.BlobKey, "a blob is missing on the disk before it was replicated", "size", item.Size)
+			return to, errLost
+		}
+		if b.Remote.Format == item.Target {
+			return b.Remote, nil // pushed again and lost again: object storage still has it
+		}
+		if err := r.bringBack(ctx, item); err != nil {
+			return to, fmt.Errorf("fetch the blob to replace its copy: %w", err)
+		}
+		f, err = r.Local.Open(ctx, item.BlobKey)
+	}
+	if err != nil {
+		return to, err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
+
+	keyID := ""
+	if item.Target == domain.RemoteEncrypted {
+		if r.Cipher == nil {
+			return to, errors.New("there is no key ring to encrypt the blob with")
+		}
+		keyID = r.Cipher.ActiveKeyID()
+	}
+	to, err = r.Queue.BeginReplication(ctx, item, keyID)
+	if errors.Is(err, domain.ErrNotFound) {
+		err = errNotWaiting
+	}
+	if err != nil {
+		return to, err
+	}
+	var body io.Reader = f
+	size := item.Size
+	if to.Format == domain.RemoteEncrypted || b.RemoteSynced() {
+		// Nobody could tell later that the disk had it wrong, or the good copy goes.
+		body = &checked{f, item.Digest, item.Digest.Hash(), item.Size}
+	}
+	if to.Format == domain.RemoteEncrypted {
+		if body, size, err = r.Cipher.Encrypt(item.BlobKey, item.Size, body); err != nil {
+			return to, err
+		}
+	}
+	putting, cancel := limitTransfer(ctx, size)
+	defer cancel()
+	if err := r.Remote.Put(putting, domain.RemoteKey{BlobKey: item.BlobKey, Object: to.Object}, size, body); err != nil {
+		return to, err
+	}
+	if b.RemoteSynced() && b.Remote.Object != to.Object {
+		err = r.readBack(ctx, item, to)
+	}
+	return to, err
+}
+
+// readBack checks a new copy as it is in object storage, since the one that it
+// replaces will be deleted.
+func (r *Registry) readBack(ctx context.Context, item domain.Replication, copy domain.RemoteCopy) error {
 	ctx, cancel := limitTransfer(ctx, item.Size)
 	defer cancel()
-	return r.Remote.Put(ctx, item.BlobKey, item.Size, f)
+	content, err := r.open(ctx, item.BlobKey, copy)
+	if err == nil {
+		err = errors.Join(verify(io.Discard, content, item.Digest, item.Size), content.Close())
+	}
+	if err != nil {
+		return fmt.Errorf("check the new copy: %w", err)
+	}
+	return nil
+}
+
+// bringBack fetches a blob to the disk within its replication.
+func (r *Registry) bringBack(ctx context.Context, item domain.Replication) error {
+	t := r.transfers.begin(ctx, item.BlobKey, hydration)
+	if t == nil {
+		return errors.New("it is being fetched already") // or deleted: the next attempt sees
+	}
+	defer r.transfers.end(t)
+	return r.hydrate(t, item.Generation)
+}
+
+// checked reads size bytes, and holds the last of them back if they are not the
+// blob: then who reads it can't take it for complete.
+type checked struct {
+	content io.Reader
+	digest  domain.Digest
+	hash    hash.Hash
+	left    int64
+}
+
+func (c *checked) Read(p []byte) (int, error) {
+	n, err := c.content.Read(p)
+	_, _ = c.hash.Write(p[:n]) // never fails
+	c.left -= int64(n)
+	if c.left < 0 || c.left == 0 && n > 0 && !c.digest.Fits(c.hash) || c.left > 0 && err == io.EOF {
+		return 0, fmt.Errorf("the disk has the blob wrong: %w", domain.ErrDigestMismatch)
+	}
+	return n, err
 }
 
 // current returns the blob, or fails with ErrFenced unless it is there at that
@@ -327,7 +550,7 @@ func (r *Registry) current(ctx context.Context, key domain.BlobKey, generation i
 }
 
 // hydrate brings a blob back to the disk.
-func (r *Registry) hydrate(t *transfer, generation int64) {
+func (r *Registry) hydrate(t *transfer, generation int64) error {
 	err := r.fetch(t.ctx, t.key, generation)
 	switch {
 	case err == nil:
@@ -337,25 +560,26 @@ func (r *Registry) hydrate(t *transfer, generation int64) {
 	case t.ctx.Err() != nil:
 	default:
 		r.counts.notHydrated.Add(1)
-		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrDigestMismatch) {
+		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrDigestMismatch) || errors.Is(err, domain.ErrCiphertext) {
 			r.incident(t.key, "a blob is missing on the disk, and object storage doesn't have it as it was", "err", err)
-			return
+			break
 		}
 		slog.Warn("could not fetch a blob", "image_repo_id", t.key.RepoID, "digest", t.key.Digest, "err", err) // the next pull tries again
 	}
+	return err
 }
 
-func (r *Registry) fetch(ctx context.Context, key domain.BlobKey, generation int64) (err error) {
-	b, err := r.current(ctx, key, generation)
-	if err != nil {
-		return err
-	}
+func (r *Registry) fetch(ctx context.Context, key domain.BlobKey, generation int64) error {
+	return r.latest(ctx, key, generation, func(b domain.Blob) error { return r.fetchCopy(ctx, key, b) })
+}
+
+func (r *Registry) fetchCopy(ctx context.Context, key domain.BlobKey, b domain.Blob) error {
 	if f, err := r.Local.Open(ctx, key); err == nil {
 		return f.Close() // it is back already
 	}
 	ctx, cancel := limitTransfer(ctx, b.Size)
 	defer cancel()
-	body, err := r.Remote.Get(ctx, key)
+	body, err := r.open(ctx, key, b.Remote)
 	if err != nil {
 		return err
 	}
@@ -366,7 +590,7 @@ func (r *Registry) fetch(ctx context.Context, key domain.BlobKey, generation int
 	}
 	// Whoever deletes the blob waits for this transfer before taking the lock.
 	defer r.repos.shared(string(key.RepoID))()
-	if _, err = r.current(ctx, key, generation); err == nil {
+	if _, err = r.current(ctx, key, b.Generation); err == nil {
 		err = ctx.Err()
 	}
 	if err != nil {
@@ -376,4 +600,42 @@ func (r *Registry) fetch(ctx context.Context, key domain.BlobKey, generation int
 		return errors.Join(err, staged.Discard())
 	}
 	return nil
+}
+
+// Restore has every blob fetched that is missing on the disk and that object
+// storage has, and says how many are.
+func (r *Registry) Restore(ctx context.Context) (domain.Amount, error) {
+	var out domain.Amount
+	set, err := r.Settings.Settings(ctx)
+	if err != nil {
+		return out, err
+	}
+	if r.Remote == nil {
+		return out, domain.Invalid("storage_mode", "there is no object storage to fetch blobs from")
+	}
+	if r.mode(set) == domain.StorageS3 {
+		return out, fmt.Errorf("object storage is %w for every pull: in the s3 mode the disk has no blobs", domain.ErrInUse)
+	}
+	stored, err := r.Queue.StoredBlobs(ctx)
+	if err != nil {
+		return out, err
+	}
+	for _, b := range stored {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		f, err := r.Local.Open(ctx, b.BlobKey)
+		if err == nil {
+			err = f.Close()
+		} else if errors.Is(err, fs.ErrNotExist) {
+			r.transfers.restore(b.BlobKey, b.Generation)
+			out.Blobs++
+			out.Bytes += b.Size
+			err = nil
+		}
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }

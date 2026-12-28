@@ -65,18 +65,21 @@ func NewMetrics(version string, health *app.Health, registry *app.Registry) *Met
 type storageCollector struct{ registry *app.Registry }
 
 var (
-	pendingBlobs = prometheus.NewDesc("factory_blob_replication_pending_blobs", "Blobs that are only on the local disk and wait to be replicated.", nil, nil)
+	pendingBlobs = prometheus.NewDesc("factory_blob_replication_pending_blobs", "Blobs that wait to be replicated, or to be replicated in another format.", nil, nil)
 	pendingBytes = prometheus.NewDesc("factory_blob_replication_pending_bytes", "Size of the blobs that wait to be replicated.", nil, nil)
 	oldestAge    = prometheus.NewDesc("factory_blob_replication_oldest_age_seconds", "How long the first of the waiting blobs has waited; 0 without any.", nil, nil)
 	stalled      = prometheus.NewDesc("factory_blob_replication_stalled", "Whether that is as long as replication_stall_age_seconds.", nil, nil)
 	replications = prometheus.NewDesc("factory_blob_replication_total", "Attempts to replicate a blob, by result.", []string{"result"}, nil)
 	hydrations   = prometheus.NewDesc("factory_blob_hydration_total", "Attempts to bring a blob back to the local disk, by result.", []string{"result"}, nil)
+	encrypted    = prometheus.NewDesc("factory_blob_remote_encrypted_blobs", "Blobs that object storage has encrypted.", nil, nil)
+	plaintext    = prometheus.NewDesc("factory_blob_remote_plaintext_blobs", "Blobs that object storage has in plain.", nil, nil)
+	cleanup      = prometheus.NewDesc("factory_blob_plaintext_cleanup_pending", "Plain objects that were replaced and are still to be deleted from object storage.", nil, nil)
 	incidents    = prometheus.NewDesc("factory_blob_durability_incidents_total", "Times that the only copy of a blob was found missing.", nil, nil)
 )
 
 // Describe implements prometheus.Collector.
 func (storageCollector) Describe(out chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{pendingBlobs, pendingBytes, oldestAge, stalled, replications, hydrations, incidents} {
+	for _, d := range []*prometheus.Desc{pendingBlobs, pendingBytes, oldestAge, stalled, replications, hydrations, encrypted, plaintext, cleanup, incidents} {
 		out <- d
 	}
 }
@@ -101,6 +104,9 @@ func (c storageCollector) Collect(out chan<- prometheus.Metric) {
 			stall = 1
 		}
 		gauge(stalled, stall)
+		gauge(encrypted, float64(s.Holdings.Encrypted.Blobs))
+		gauge(plaintext, float64(s.Holdings.Plain.Blobs))
+		gauge(cleanup, float64(s.Holdings.PlainRemovals))
 	}
 	count := func(d *prometheus.Desc, n int64, labels ...string) {
 		out <- prometheus.MustNewConstMetric(d, prometheus.CounterValue, float64(n), labels...)

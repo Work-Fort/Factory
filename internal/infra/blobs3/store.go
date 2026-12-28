@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -103,7 +104,18 @@ func (s *Store) object(k domain.BlobKey) (string, error) {
 	return dir + d.Algorithm() + "/" + d.Hex(), err
 }
 
-// Commit implements domain.BlobContent. If the upload is gone because it was
+// objectRE has the ends of the names of objects that aren't at the plain path.
+var objectRE = regexp.MustCompile(`^\.(?:enc|plain)\.[a-f0-9-]{36}$`)
+
+func (s *Store) remoteObject(k domain.RemoteKey) (string, error) {
+	if k.Object != "" && !objectRE.MatchString(k.Object) {
+		return "", fmt.Errorf("%w object name", domain.ErrInvalid)
+	}
+	name, err := s.object(k.BlobKey)
+	return name + k.Object, err
+}
+
+// Commit implements domain.BlobCommitter. If the upload is gone because it was
 // committed before, and the process ended before anyone knew, that is fine.
 func (s *Store) Commit(ctx context.Context, u domain.Upload, key domain.BlobKey) error {
 	name, err := s.object(key)
@@ -133,8 +145,8 @@ const singlePut = 16 << 20
 const abortTimeout = 10 * time.Second
 
 // Put implements domain.RemoteContent.
-func (s *Store) Put(ctx context.Context, key domain.BlobKey, size int64, r io.Reader) error {
-	name, err := s.object(key)
+func (s *Store) Put(ctx context.Context, key domain.RemoteKey, size int64, r io.Reader) error {
+	name, err := s.remoteObject(key)
 	if err != nil {
 		return err
 	}
@@ -151,8 +163,8 @@ func (s *Store) Put(ctx context.Context, key domain.BlobKey, size int64, r io.Re
 }
 
 // Get implements domain.RemoteContent.
-func (s *Store) Get(ctx context.Context, key domain.BlobKey) (io.ReadCloser, error) {
-	name, err := s.object(key)
+func (s *Store) Get(ctx context.Context, key domain.RemoteKey) (io.ReadCloser, error) {
+	name, err := s.remoteObject(key)
 	if err != nil {
 		return nil, err
 	}
@@ -169,9 +181,9 @@ func (s *Store) Get(ctx context.Context, key domain.BlobKey) (io.ReadCloser, err
 	return o, nil
 }
 
-// Copy implements domain.BlobContent. The object store copies by itself.
-func (s *Store) Copy(ctx context.Context, from, to domain.BlobKey) error {
-	source, err := s.object(from)
+// Copy implements domain.RemoteContent. The object store copies by itself.
+func (s *Store) Copy(ctx context.Context, from domain.RemoteKey, to domain.BlobKey) error {
+	source, err := s.remoteObject(from)
 	if err != nil {
 		return err
 	}
@@ -192,9 +204,9 @@ func (s *Store) Copy(ctx context.Context, from, to domain.BlobKey) error {
 	return err
 }
 
-// Read implements domain.BlobContent.
-func (s *Store) Read(ctx context.Context, key domain.BlobKey, limit int64) (_ []byte, err error) {
-	name, err := s.object(key)
+// Read implements domain.RemoteContent.
+func (s *Store) Read(ctx context.Context, key domain.RemoteKey, limit int64) (_ []byte, err error) {
+	name, err := s.remoteObject(key)
 	if err != nil {
 		return nil, err
 	}
@@ -210,16 +222,16 @@ func (s *Store) Read(ctx context.Context, key domain.BlobKey, limit int64) (_ []
 	return body, err
 }
 
-// Delete implements domain.BlobContent.
-func (s *Store) Delete(ctx context.Context, key domain.BlobKey) error {
-	name, err := s.object(key)
+// Delete implements domain.RemoteContent.
+func (s *Store) Delete(ctx context.Context, key domain.RemoteKey) error {
+	name, err := s.remoteObject(key)
 	if err != nil {
 		return err
 	}
 	return s.client.RemoveObject(ctx, s.cfg.Bucket, name, minio.RemoveObjectOptions{})
 }
 
-// DeleteRepository implements domain.BlobContent.
+// DeleteRepository implements domain.RemoteContent.
 func (s *Store) DeleteRepository(ctx context.Context, ns domain.NamespaceID, repo domain.ImageRepoID) error {
 	dir, err := s.dir(ns, repo)
 	if err != nil {
@@ -239,8 +251,8 @@ func (s *Store) DeleteRepository(ctx context.Context, ns domain.NamespaceID, rep
 }
 
 // SignedURL implements domain.BlobSigner.
-func (s *Store) SignedURL(ctx context.Context, key domain.BlobKey, ttl time.Duration) (string, error) {
-	name, err := s.object(key)
+func (s *Store) SignedURL(ctx context.Context, key domain.RemoteKey, ttl time.Duration) (string, error) {
+	name, err := s.remoteObject(key)
 	if err != nil {
 		return "", err
 	}
