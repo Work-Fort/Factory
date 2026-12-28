@@ -31,6 +31,9 @@ type Pin struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	UpdatedBy string
+	// OwnerScope is the PinPrefix of the grants that may change the pin. Without
+	// one only admins may, whatever the name of the pin.
+	OwnerScope string
 }
 
 const maxNote = 4 << 10

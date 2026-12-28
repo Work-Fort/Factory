@@ -49,9 +49,13 @@ type RepositoryResolver interface {
 	ResolveRepository(ctx context.Context, slug, name string) (ImageRepository, error)
 }
 
-// GrantStore keeps grants.
+// GrantStore keeps grants. No two of them overlap: a create that would make
+// them fails with ErrConflict.
 type GrantStore interface {
 	CreateGrant(ctx context.Context, g Grant) (Grant, error)
+	// ReplaceGrant creates g and deletes the grant old in one step. It fails with
+	// ErrInvalid unless g replaces old.
+	ReplaceGrant(ctx context.Context, old string, g Grant) (Grant, error)
 	Grant(ctx context.Context, id string) (Grant, error)
 	Grants(ctx context.Context) ([]Grant, error)
 	DeleteGrant(ctx context.Context, id string) error
@@ -153,11 +157,16 @@ type RemovalStore interface {
 // graph is there: else it fails with ErrManifestNotFound or
 // ErrManifestIncomplete. A change that expects another revision than the
 // current one fails with a StaleRevisionError.
+//
+// Changes fail with ErrForbidden if by doesn't own the pin, or its grant is gone.
+// That is checked in the same step as the change, and before the revision and
+// the idempotency key, about which such a caller learns nothing.
 type PinStore interface {
-	CreatePin(ctx context.Context, p Pin, idem Idempotency) (Pin, error)
-	// UpdatePin replaces digest, kind and note.
-	UpdatePin(ctx context.Context, p Pin, expected int64) (Pin, error)
-	DeletePin(ctx context.Context, repo ImageRepoID, name string, expected int64) error
+	CreatePin(ctx context.Context, p Pin, idem Idempotency, by PinAuthority) (Pin, error)
+	// UpdatePin replaces digest, kind and note, and the owner scope unless owner
+	// is nil.
+	UpdatePin(ctx context.Context, p Pin, owner *string, expected int64, by PinAuthority) (Pin, error)
+	DeletePin(ctx context.Context, repo ImageRepoID, name string, expected int64, by PinAuthority) error
 	Pins(ctx context.Context, repo ImageRepoID) ([]Pin, error)
 }
 

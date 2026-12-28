@@ -371,8 +371,9 @@ func (c *Control) mayGrant(ctx context.Context, by domain.Caller, ns domain.Name
 	return "", c.serviceAdmin(ctx, by)
 }
 
-// CreateGrant gives a capability.
-func (c *Control) CreateGrant(ctx context.Context, by domain.Caller, g domain.Grant) (domain.Grant, error) {
+// CreateGrant gives a capability. With replaces, the ID of a grant for the same
+// pins, it takes that one away in the same step.
+func (c *Control) CreateGrant(ctx context.Context, by domain.Caller, g domain.Grant, replaces string) (domain.Grant, error) {
 	if !g.Capability.Valid() {
 		return g, domain.Invalid("capability", "%q is unknown", g.Capability)
 	}
@@ -380,17 +381,22 @@ func (c *Control) CreateGrant(ctx context.Context, by domain.Caller, g domain.Gr
 	if err != nil {
 		return g, err
 	}
-	if g.Service() && g.Capability != domain.CapAdmin && g.Capability != domain.CapGC {
-		return g, domain.Invalid("capability", "%s needs a namespace or repository", g.Capability)
+	if err := g.Check(); err != nil {
+		return g, err
 	}
 	if g.Principal.Type == domain.PrincipalProject && (project == "" || g.Principal.Name != project) {
 		return g, domain.Invalid("principal", "a project can be granted access only to its own namespaces")
 	}
 	g.CreatedBy = by.String()
-	g, err = c.stores.Grants.CreateGrant(ctx, g)
+	if replaces == "" {
+		g, err = c.stores.Grants.CreateGrant(ctx, g)
+	} else {
+		// It is in the same place as g, where by may change grants.
+		g, err = c.stores.Grants.ReplaceGrant(ctx, replaces, g)
+	}
 	if err == nil {
 		changed(by, "grant created", "grant_id", g.ID, "principal", g.Principal.String(), "capability", g.Capability,
-			"namespace_id", g.NamespaceID, "image_repo_id", g.RepoID)
+			"namespace_id", g.NamespaceID, "image_repo_id", g.RepoID, "pin_prefix", g.PinPrefix, "replaces", replaces)
 	}
 	return g, err
 }

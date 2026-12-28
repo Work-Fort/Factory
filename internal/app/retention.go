@@ -216,14 +216,61 @@ func (c *Control) Pins(ctx context.Context, by domain.Caller, id domain.ImageRep
 	return r, out, next, err
 }
 
-// CreatePin pins an image under a new name.
-func (c *Control) CreatePin(ctx context.Context, by domain.Caller, p domain.Pin, key string) (domain.ImageRepository, domain.Pin, error) {
-	r, err := c.manageRepository(ctx, by, p.RepoID)
+// managePin returns the repository, and by what right by may change pins with
+// this name in it. Whether that covers a pin that exists, only the store can say.
+func (c *Control) managePin(ctx context.Context, by domain.Caller, id domain.ImageRepoID, name string) (domain.ImageRepository, domain.PinAuthority, error) {
+	var none domain.PinAuthority
+	r, err := c.repository(ctx, id)
+	if err != nil {
+		return r, none, err
+	}
+	rights, err := c.auth.Of(ctx, by.Principal)
+	if err != nil {
+		return r, none, err
+	}
+	if rights.Service() || rights.OnRepository(r, domain.CapAdmin) {
+		return r, domain.PinAuthority{Admin: true}, nil
+	}
+	if g, ok := rights.onPin(r, name); ok {
+		return r, domain.PinAuthority{Grant: g}, nil
+	}
+	if !rights.readsRepository(r) {
+		return r, none, domain.ErrRepositoryNotFound
+	}
+	return r, none, fmt.Errorf("%w: this needs %s, or %s with a pin_prefix that the pin's name is below",
+		domain.ErrForbidden, domain.CapAdmin, domain.CapPin)
+}
+
+// checkOwner checks the owner scope that a caller asks for, if any. Only admins
+// choose it; others may at most name their own.
+func checkOwner(as domain.PinAuthority, name string, owner *string) error {
+	switch {
+	case owner == nil:
+		return nil
+	case as.Admin:
+		return domain.CheckOwnerScope(name, *owner)
+	case *owner != as.Grant.PinPrefix:
+		return fmt.Errorf("%w: only an admin may choose another owner_scope", domain.ErrForbidden)
+	}
+	return nil
+}
+
+// CreatePin pins an image under a new name. The pin of an admin is for admins
+// only, unless owner says whose it is. That of others belongs to their prefix.
+func (c *Control) CreatePin(ctx context.Context, by domain.Caller, p domain.Pin, owner *string, key string) (domain.ImageRepository, domain.Pin, error) {
+	r, as, err := c.managePin(ctx, by, p.RepoID, p.Name)
 	if err != nil {
 		return r, p, err
 	}
 	if err := p.Check(); err != nil {
 		return r, p, err
+	}
+	if err := checkOwner(as, p.Name, owner); err != nil {
+		return r, p, err
+	}
+	p.OwnerScope = as.Grant.PinPrefix
+	if owner != nil {
+		p.OwnerScope = *owner
 	}
 	idem, err := idempotency(by, "repositories/"+string(p.RepoID)+"/pins", key)
 	if err != nil {
@@ -235,20 +282,24 @@ func (c *Control) CreatePin(ctx context.Context, by domain.Caller, p domain.Pin,
 	}
 	defer leave()
 	p.UpdatedBy = by.String()
-	p, err = c.stores.Pins.CreatePin(ctx, p, idem)
+	p, err = c.stores.Pins.CreatePin(ctx, p, idem, as)
 	if err == nil {
-		changed(by, "pin created", "image_repo_id", p.RepoID, "pin", p.Name, "digest", p.Digest, "kind", p.Kind, "revision", p.Revision)
+		changed(by, "pin created", "image_repo_id", p.RepoID, "pin", p.Name, "digest", p.Digest, "kind", p.Kind, "revision", p.Revision, "owner_scope", p.OwnerScope)
 	}
 	return r, p, err
 }
 
 // UpdatePin replaces what a pin says, if it is still at the expected revision.
-func (c *Control) UpdatePin(ctx context.Context, by domain.Caller, p domain.Pin, expected int64) (domain.ImageRepository, domain.Pin, error) {
-	r, err := c.manageRepository(ctx, by, p.RepoID)
+// Its owner scope stays, unless an admin gives another as owner.
+func (c *Control) UpdatePin(ctx context.Context, by domain.Caller, p domain.Pin, owner *string, expected int64) (domain.ImageRepository, domain.Pin, error) {
+	r, as, err := c.managePin(ctx, by, p.RepoID, p.Name)
 	if err != nil {
 		return r, p, err
 	}
 	if err := p.Check(); err != nil {
+		return r, p, err
+	}
+	if err := checkOwner(as, p.Name, owner); err != nil {
 		return r, p, err
 	}
 	if err := checkRevision(expected); err != nil {
@@ -260,16 +311,16 @@ func (c *Control) UpdatePin(ctx context.Context, by domain.Caller, p domain.Pin,
 	}
 	defer leave()
 	p.UpdatedBy = by.String()
-	p, err = c.stores.Pins.UpdatePin(ctx, p, expected)
+	p, err = c.stores.Pins.UpdatePin(ctx, p, owner, expected, as)
 	if err == nil {
-		changed(by, "pin updated", "image_repo_id", p.RepoID, "pin", p.Name, "digest", p.Digest, "kind", p.Kind, "revision", p.Revision)
+		changed(by, "pin updated", "image_repo_id", p.RepoID, "pin", p.Name, "digest", p.Digest, "kind", p.Kind, "revision", p.Revision, "owner_scope", p.OwnerScope)
 	}
 	return r, p, err
 }
 
 // DeletePin deletes a pin, if it is still at the expected revision.
 func (c *Control) DeletePin(ctx context.Context, by domain.Caller, id domain.ImageRepoID, name string, expected int64) (domain.ImageRepository, error) {
-	r, err := c.manageRepository(ctx, by, id)
+	r, as, err := c.managePin(ctx, by, id, name)
 	if err != nil {
 		return r, err
 	}
@@ -281,7 +332,7 @@ func (c *Control) DeletePin(ctx context.Context, by domain.Caller, id domain.Ima
 		return r, err
 	}
 	defer leave()
-	err = c.stores.Pins.DeletePin(ctx, id, name, expected)
+	err = c.stores.Pins.DeletePin(ctx, id, name, expected, as)
 	if err == nil {
 		changed(by, "pin deleted", "image_repo_id", id, "pin", name, "revision", expected)
 	}

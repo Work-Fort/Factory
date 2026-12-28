@@ -19,6 +19,8 @@ import (
 	"github.com/Work-Fort/Factory/internal/infra/sqlstore"
 )
 
+var asAdmin = domain.PinAuthority{Admin: true}
+
 func stale(t *testing.T, err error, current int64) {
 	t.Helper()
 	var s *domain.StaleRevisionError
@@ -58,38 +60,38 @@ func TestPinRevisions(t *testing.T) {
 		d, e := put(t, s, r.ID, "1", "", ""), put(t, s, r.ID, "2", "", "")
 		pin := domain.Pin{RepoID: r.ID, Name: "p", Digest: d, Kind: domain.PinDeployed, UpdatedBy: "user:a"}
 		idem := domain.Idempotency{Caller: "user:a", Route: "pins", Key: "k"}
-		first, err := s.CreatePin(ctx, pin, idem)
+		first, err := s.CreatePin(ctx, pin, idem, asAdmin)
 		must(t, err)
-		_, err = s.CreatePin(ctx, pin, domain.Idempotency{})
+		_, err = s.CreatePin(ctx, pin, domain.Idempotency{}, asAdmin)
 		want(t, err, domain.ErrConflict)
 		moved := pin
 		moved.Digest, moved.Kind, moved.Note = e, domain.PinRollback, "n"
-		_, err = s.UpdatePin(ctx, moved, 2)
+		_, err = s.UpdatePin(ctx, moved, nil, 2, asAdmin)
 		stale(t, err, 1)
-		got, err := s.UpdatePin(ctx, moved, 1)
+		got, err := s.UpdatePin(ctx, moved, nil, 1, asAdmin)
 		must(t, err)
 		if got.Revision != 2 || got.Digest != e || got.Note != "n" || !got.CreatedAt.Equal(first.CreatedAt) {
 			t.Fatalf("moved: %+v", got)
 		}
-		stale(t, s.DeletePin(ctx, r.ID, "p", 1), 2)
+		stale(t, s.DeletePin(ctx, r.ID, "p", 1, asAdmin), 2)
 		want(t, s.DeleteManifest(ctx, r.ID, e), domain.ErrProtected)
-		must(t, s.DeletePin(ctx, r.ID, "p", 2))
-		want(t, s.DeletePin(ctx, r.ID, "p", 2), domain.ErrPinNotFound)
-		_, err = s.UpdatePin(ctx, moved, 2)
+		must(t, s.DeletePin(ctx, r.ID, "p", 2, asAdmin))
+		want(t, s.DeletePin(ctx, r.ID, "p", 2, asAdmin), domain.ErrPinNotFound)
+		_, err = s.UpdatePin(ctx, moved, nil, 2, asAdmin)
 		want(t, err, domain.ErrPinNotFound)
 
 		// The first create again: its answer of then, and no pin.
-		again, err := s.CreatePin(ctx, pin, idem)
+		again, err := s.CreatePin(ctx, pin, idem, asAdmin)
 		must(t, err)
 		if again != first {
 			t.Fatalf("a repeated create: %+v, not %+v", again, first)
 		}
-		_, err = s.CreatePin(ctx, moved, idem)
+		_, err = s.CreatePin(ctx, moved, idem, asAdmin)
 		want(t, err, domain.ErrIdempotencyMismatch)
 		if pins, err := s.Pins(ctx, r.ID); err != nil || len(pins) != 0 {
 			t.Fatalf("pins: %v %v", pins, err)
 		}
-		if got, err = s.CreatePin(ctx, pin, domain.Idempotency{}); err != nil || got.Revision != 3 {
+		if got, err = s.CreatePin(ctx, pin, domain.Idempotency{}, asAdmin); err != nil || got.Revision != 3 {
 			t.Fatalf("a new pin with an old name: %+v %v", got, err)
 		}
 
@@ -98,7 +100,7 @@ func TestPinRevisions(t *testing.T) {
 		var worked atomic.Int64
 		for range 8 {
 			wg.Go(func() {
-				if _, err := s.UpdatePin(ctx, pin, 3); err == nil {
+				if _, err := s.UpdatePin(ctx, pin, nil, 3, asAdmin); err == nil {
 					worked.Add(1)
 				}
 			})
@@ -108,7 +110,7 @@ func TestPinRevisions(t *testing.T) {
 			t.Fatalf("%d changes were based on revision 3", worked.Load())
 		}
 		pin.Digest = digest("9")
-		_, err = s.UpdatePin(ctx, pin, 4)
+		_, err = s.UpdatePin(ctx, pin, nil, 4, asAdmin)
 		want(t, err, domain.ErrManifestNotFound)
 	})
 }
@@ -153,7 +155,7 @@ func TestGarbage(t *testing.T) {
 		put(t, s, r.ID, "6", "", "")
 		put(t, s, other.ID, "6", "latest", "") // the same image, kept elsewhere
 		must(t, addBlob(t, s, r.ID, domain.Blob{Digest: digest("a"), Size: 100}))
-		_, err := s.CreatePin(ctx, domain.Pin{RepoID: r.ID, Name: "p", Digest: index, Kind: domain.PinDeployed}, domain.Idempotency{})
+		_, err := s.CreatePin(ctx, domain.Pin{RepoID: r.ID, Name: "p", Digest: index, Kind: domain.PinDeployed}, domain.Idempotency{}, asAdmin)
 		must(t, err)
 
 		// While an upload is under way, blobs may be waiting for their manifest.
