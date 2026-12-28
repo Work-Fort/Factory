@@ -401,6 +401,19 @@ func (c *Control) CreateGrant(ctx context.Context, by domain.Caller, g domain.Gr
 	return g, err
 }
 
+// GrantPage lists a page of the grants that by may change, by principal. A search
+// looks at all that they say.
+func (c *Control) GrantPage(ctx context.Context, by domain.Caller, page Page) ([]domain.Grant, string, error) {
+	every, err := c.Grants(ctx, by)
+	if err != nil {
+		return nil, "", err
+	}
+	return cut(c.pages, by, "grants", page, every, func(g domain.Grant) string { return g.Principal.String() + " " + g.ID },
+		func(g domain.Grant) []string {
+			return []string{string(g.Capability), string(g.NamespaceID), string(g.RepoID), g.PinPrefix}
+		})
+}
+
 // Grants lists the grants that by may change.
 func (c *Control) Grants(ctx context.Context, by domain.Caller) ([]domain.Grant, error) {
 	rights, err := c.auth.Of(ctx, by.Principal)
@@ -504,6 +517,16 @@ func (c *Control) Keys(ctx context.Context, by domain.Caller) ([]domain.APIKey, 
 		}
 	}
 	return out, err
+}
+
+// KeyPage lists a page of what Keys does, by name.
+func (c *Control) KeyPage(ctx context.Context, by domain.Caller, page Page) ([]domain.APIKey, string, error) {
+	every, err := c.Keys(ctx, by)
+	if err != nil {
+		return nil, "", err
+	}
+	return cut(c.pages, by, "api-keys", page, every, func(k domain.APIKey) string { return k.Name + " " + k.ID },
+		func(k domain.APIKey) []string { return []string{k.Principal.String(), k.CreatedBy} })
 }
 
 // DeleteKey revokes a key that Keys lists.

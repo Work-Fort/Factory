@@ -3,3 +3,5 @@
 go = "1.26.0"
 "aqua:golangci/golangci-lint" = "2.11.4"
 "aqua:google/go-containerregistry" = "0.21.2"
+node = "22"
+pnpm = "12"

@@ -25,6 +25,31 @@ import (
 type Page struct {
 	Size  int    // 0: the usual
 	Token string // "": the first
+	Query string // only what has this text in a name; "": everything
+}
+
+// maxQuery is the longest text to search for, in bytes.
+const maxQuery = 255
+
+func (p Page) check() error {
+	if len(p.Query) > maxQuery || !utf8.ValidString(p.Query) || strings.ContainsRune(p.Query, 0) {
+		return domain.Invalid("q", "want text of up to %d bytes", maxQuery)
+	}
+	return nil
+}
+
+// path is what the page's token is good for: one search of one list.
+func (p Page) path(list string) string {
+	if p.Query == "" {
+		return list
+	}
+	return list + "?q=" + p.Query
+}
+
+// has reports whether one of names has the text that is searched for, in any case.
+func (p Page) has(names ...string) bool {
+	q := strings.ToLower(p.Query)
+	return slices.ContainsFunc(names, func(n string) bool { return strings.Contains(strings.ToLower(n), q) })
 }
 
 const (
@@ -68,8 +93,22 @@ func (p pages) place(by domain.Caller, path, token string) (string, error) {
 	return string(raw[sha256.Size:]), nil
 }
 
-// cut returns the page of items, ordered by their unique names.
-func cut[T any](p pages, by domain.Caller, path string, page Page, items []T, name func(T) string) ([]T, string, error) {
+// cut returns the page of items, ordered by their unique names. A search looks
+// at the names, and at what more returns.
+func cut[T any](p pages, by domain.Caller, path string, page Page, items []T, name func(T) string, more ...func(T) []string) ([]T, string, error) {
+	if err := page.check(); err != nil {
+		return nil, "", err
+	}
+	path = page.path(path)
+	if page.Query != "" {
+		items = slices.DeleteFunc(items, func(v T) bool {
+			names := []string{name(v)}
+			for _, f := range more {
+				names = append(names, f(v)...)
+			}
+			return !page.has(names...)
+		})
+	}
 	limit, err := page.limit()
 	if err != nil {
 		return nil, "", err
@@ -143,7 +182,8 @@ func (c *Control) describe(ctx context.Context, r domain.ImageRepository, i doma
 	return i
 }
 
-// Images lists the images of a repository, the last pushed first.
+// Images lists the images of a repository, the last pushed first. A search looks
+// at their digests and tags.
 func (c *Control) Images(ctx context.Context, by domain.Caller, id domain.ImageRepoID, page Page) (domain.ImageRepository, []domain.Image, string, error) {
 	r, err := c.Repository(ctx, by, id)
 	if err != nil {
@@ -153,7 +193,10 @@ func (c *Control) Images(ctx context.Context, by domain.Caller, id domain.ImageR
 	if err != nil {
 		return r, nil, "", err
 	}
-	path := "images/" + string(id)
+	if err := page.check(); err != nil {
+		return r, nil, "", err
+	}
+	path := page.path("images/" + string(id))
 	place, err := c.pages.place(by, path, page.Token)
 	if err != nil {
 		return r, nil, "", err
@@ -166,7 +209,7 @@ func (c *Control) Images(ctx context.Context, by domain.Caller, id domain.ImageR
 		}
 		after = &domain.ImageCursor{CreatedAt: time.UnixMilli(n), Digest: domain.Digest(digest)}
 	}
-	found, err := c.stores.Images.Images(ctx, id, after, limit+1) // one more, to see if there are more
+	found, err := c.stores.Images.Images(ctx, id, page.Query, after, limit+1) // one more, to see if there are more
 	if err != nil {
 		return r, nil, "", err
 	}

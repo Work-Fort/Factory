@@ -185,7 +185,7 @@ type ImageStore interface {
 	Image(ctx context.Context, repo ImageRepoID, d Digest) (Image, error)
 	// Images returns up to limit images after a place, the last pushed first.
 	// Children of an index are left out, unless they have a tag or pin.
-	Images(ctx context.Context, repo ImageRepoID, after *ImageCursor, limit int) ([]Image, error)
+	Images(ctx context.Context, repo ImageRepoID, search string, after *ImageCursor, limit int) ([]Image, error)
 }
 
 // BlobRemoval is a deleted blob whose bytes may still be there.

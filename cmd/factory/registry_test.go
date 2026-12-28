@@ -23,6 +23,7 @@ import (
 
 	"github.com/Work-Fort/Factory/internal/config"
 	"github.com/Work-Fort/Factory/internal/domain"
+	"github.com/Work-Fort/Factory/web"
 )
 
 func TestPushAndPull(t *testing.T) {
@@ -197,6 +198,9 @@ func TestAccessNeedsAnExplicitGrant(t *testing.T) {
 		f.api(400, f.admin(), "POST", "/grants", obj{"principal": "project:prj_1", "capability": "registry:read", "namespace_id": open})
 		f.api(400, f.admin(), "POST", "/grants", obj{"principal": "project:prj_1", "capability": "registry:read", "namespace_id": two})
 		f.api(400, f.admin(), "POST", "/grants", obj{"principal": "user:x", "capability": "registry:read"})
+		if e := f.api(400, f.admin(), "POST", "/grants", obj{"principal": "robot", "capability": "registry:read", "namespace_id": two}); e["field"] != "principal" {
+			t.Errorf("a principal of no kind: %v", e)
+		}
 
 		// A namespace's admin manages that one only.
 		f.grant("user:lead", one, "", "admin")
@@ -684,7 +688,11 @@ func TestListenersAndShutdown(t *testing.T) {
 	f := &factory{T: t, cfg: cfg, oidc: i, url: "https://" + cfg.Addr, client: ca.client(t, "", "")}
 	f.start()
 
-	for path, code := range map[string]int{"/v1/health": 200, "/ui/health": 267, "/metrics": 200, "/v2/": 401, "/elsewhere": 404} {
+	uiCode := 267 // built without the UI, unless with the tag "ui"
+	if web.Files() != nil {
+		uiCode = 200
+	}
+	for path, code := range map[string]int{"/v1/health": 200, "/ui/health": uiCode, "/metrics": 200, "/v2/": 401, "/elsewhere": 404} {
 		f.want(f.v2("GET", path, "", nil, nil), code)
 	}
 	if m := f.v2("GET", "/ui/health", "", nil, nil).json(t); m["name"] != "factory" || m["status"] != "ok" {

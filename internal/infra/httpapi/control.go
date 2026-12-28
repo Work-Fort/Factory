@@ -159,6 +159,13 @@ func listPage[T, J any](factory domain.FactoryID, name string, items []T, next s
 	return a
 }
 
+// paged reports whether a page is asked for. Grants and keys are otherwise
+// listed as a whole, as they were before they had pages.
+func paged(r *http.Request) bool {
+	q := r.URL.Query()
+	return q.Has("page_size") || q.Has("page_token") || q.Has("q")
+}
+
 // read decodes a JSON body of a route that the contract doesn't have.
 func read[T any](r *http.Request) (T, error) {
 	var v T
@@ -308,8 +315,16 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 	})
 
 	handle("GET /api/v1/grants", func(r *http.Request, by domain.Caller) (answer, error) {
-		found, err := c.Grants(r.Context(), by)
-		return list("grants", found, toGrant), err
+		if !paged(r) {
+			found, err := c.Grants(r.Context(), by)
+			return list("grants", found, toGrant), err
+		}
+		page, err := pageOf(r)
+		if err != nil {
+			return answer{}, err
+		}
+		found, next, err := c.GrantPage(r.Context(), by, page)
+		return listPage(l.FactoryID, "grants", found, next, toGrant), err
 	})
 	handle("POST /api/v1/grants", func(r *http.Request, by domain.Caller) (answer, error) {
 		in, err := read[struct {
@@ -336,8 +351,16 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 	})
 
 	handle("GET /api/v1/api-keys", func(r *http.Request, by domain.Caller) (answer, error) {
-		found, err := c.Keys(r.Context(), by)
-		return list("api_keys", found, toKey), err
+		if !paged(r) {
+			found, err := c.Keys(r.Context(), by)
+			return list("api_keys", found, toKey), err
+		}
+		page, err := pageOf(r)
+		if err != nil {
+			return answer{}, err
+		}
+		found, next, err := c.KeyPage(r.Context(), by, page)
+		return listPage(l.FactoryID, "api_keys", found, next, toKey), err
 	})
 	handle("POST /api/v1/api-keys", func(r *http.Request, by domain.Caller) (answer, error) {
 		in, err := read[struct {

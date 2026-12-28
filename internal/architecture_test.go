@@ -47,6 +47,11 @@ func broken(dir, imp string) string {
 		return only("internal/domain", "internal/app")
 	case strings.HasPrefix(dir, "internal/infra/"):
 		return only("internal/domain")
+	case dir == "web": // only holds the built files
+		if thirdParty {
+			return "is not needed to embed files"
+		}
+		return only()
 	case strings.HasPrefix(dir, "cmd/"):
 		if thirdParty && imp != "github.com/spf13/cobra" {
 			return "belongs behind a port"
@@ -112,6 +117,8 @@ func TestTheBoundaryRulesRefuse(t *testing.T) {
 		{"internal/config", module + "internal/infra/oidc"},
 		{"internal/infra/blobfs", module + "internal/app"},
 		{"internal/infra/httpapi", module + "internal/infra/sqlstore"},
+		{"web", module + "internal/app"},
+		{"web", "github.com/spf13/viper"},
 		{"cmd/factory", "github.com/minio/minio-go/v7"},
 		{"pkg/new", "fmt"},
 	} {

@@ -28,6 +28,7 @@ import (
 	"github.com/Work-Fort/Factory/internal/infra/oidc"
 	"github.com/Work-Fort/Factory/internal/infra/registryjwt"
 	"github.com/Work-Fort/Factory/internal/infra/sqlstore"
+	"github.com/Work-Fort/Factory/web"
 )
 
 const shutdownTimeout = 10 * time.Second
@@ -131,6 +132,7 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 		FactoryID: store.FactoryID(),
 		Service:   registryjwt.Audience(store.FactoryID()),
 		Version:   Version,
+		UI:        web.Files(),
 	}
 	servers, err := listeners(cfg, api)
 	if err != nil {
