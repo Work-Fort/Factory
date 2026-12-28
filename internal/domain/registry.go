@@ -3,7 +3,11 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
 	"fmt"
+	"hash"
 	"regexp"
 	"strings"
 	"time"
@@ -51,7 +55,7 @@ var (
 	slugRE    = regexp.MustCompile(`^` + component + `$`)
 	nameRE    = regexp.MustCompile(`^` + component + `(?:/` + component + `)*$`)
 	tagRE     = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$`)
-	digestRE  = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	digestRE  = regexp.MustCompile(`^(?:sha256:[a-f0-9]{64}|sha512:[a-f0-9]{128})$`)
 )
 
 // CheckSlug checks a namespace's slug.
@@ -79,7 +83,7 @@ func SplitFullName(full string) (slug, name string, ok bool) {
 // ValidTag reports whether tag is a well-formed tag.
 func ValidTag(tag string) bool { return tagRE.MatchString(tag) }
 
-// Digest is a checked "sha256:<hex>".
+// Digest is a checked "sha256:<hex>" or "sha512:<hex>".
 type Digest string
 
 // ParseDigest checks s.
@@ -90,8 +94,28 @@ func ParseDigest(s string) (Digest, error) {
 	return Digest(s), nil
 }
 
-// Hex is the part after the algorithm.
-func (d Digest) Hex() string { return strings.TrimPrefix(string(d), "sha256:") }
+// Algorithm is the part before the hash.
+func (d Digest) Algorithm() string {
+	algorithm, _, _ := strings.Cut(string(d), ":")
+	return algorithm
+}
+
+// Hex is the hash.
+func (d Digest) Hex() string {
+	_, hash, _ := strings.Cut(string(d), ":")
+	return hash
+}
+
+// Hash returns a new hash of d's algorithm.
+func (d Digest) Hash() hash.Hash {
+	if d.Algorithm() == "sha512" {
+		return sha512.New()
+	}
+	return sha256.New()
+}
+
+// Fits reports whether h, one of d.Hash that has read the content, matches d.
+func (d Digest) Fits(h hash.Hash) bool { return hex.EncodeToString(h.Sum(nil)) == d.Hex() }
 
 // Settings are the runtime settings, kept in the database.
 type Settings struct {

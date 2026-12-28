@@ -101,7 +101,7 @@ func (s *Store) object(k domain.BlobKey) (string, error) {
 		return "", err
 	}
 	dir, err := s.dir(k.NamespaceID, k.RepoID)
-	return dir + "sha256/" + d.Hex(), err
+	return dir + d.Algorithm() + "/" + d.Hex(), err
 }
 
 // Commit implements domain.BlobContent.

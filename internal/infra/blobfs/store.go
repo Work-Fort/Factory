@@ -7,8 +7,6 @@ package blobfs
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -65,7 +63,7 @@ func blobPath(k domain.BlobKey) (string, error) {
 		return "", err
 	}
 	dir, err := join("blobs", string(k.NamespaceID), string(k.RepoID))
-	return path.Join(dir, "sha256", d.Hex()[:2], d.Hex()), err
+	return path.Join(dir, d.Algorithm(), d.Hex()[:2], d.Hex()), err
 }
 
 // contextReader stops reading when ctx ends.
@@ -152,12 +150,12 @@ func (s *Store) OpenVerified(ctx context.Context, u domain.Upload, d domain.Dige
 	if err := f.Truncate(u.Offset); err != nil {
 		return nil, err
 	}
-	hash := sha256.New()
+	hash := d.Hash()
 	n, err := io.Copy(hash, contextReader{ctx, f})
 	if err != nil {
 		return nil, err
 	}
-	if n != u.Offset || hex.EncodeToString(hash.Sum(nil)) != d.Hex() {
+	if n != u.Offset || !d.Fits(hash) {
 		return nil, domain.ErrDigestMismatch
 	}
 	_, err = f.Seek(0, io.SeekStart)

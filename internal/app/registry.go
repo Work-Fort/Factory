@@ -320,17 +320,21 @@ func (r *Registry) PutManifest(ctx context.Context, t Target, ref, mediaType str
 	if int64(len(content)) > set.MaxManifestBytes {
 		return nil, fmt.Errorf("the manifest is %w: the limit is %d bytes", domain.ErrTooLarge, set.MaxManifestBytes)
 	}
-	sum := sha256.Sum256(content)
-	digest, tag := domain.Digest("sha256:"+hex.EncodeToString(sum[:])), ref
-	if !domain.ValidTag(ref) {
-		want, err := domain.ParseDigest(ref)
-		if err != nil {
+	var digest domain.Digest
+	tag := ref
+	if domain.ValidTag(ref) {
+		sum := sha256.Sum256(content)
+		digest = domain.Digest("sha256:" + hex.EncodeToString(sum[:]))
+	} else {
+		tag = ""
+		if digest, err = domain.ParseDigest(ref); err != nil {
 			return nil, err
 		}
-		if want != digest {
+		hash := digest.Hash()
+		_, _ = hash.Write(content) // never fails
+		if !digest.Fits(hash) {
 			return nil, domain.ErrDigestMismatch
 		}
-		tag = ""
 	}
 	m, err := domain.ParseManifest(digest, mediaType, content)
 	if err != nil {
