@@ -176,9 +176,18 @@ func (b *bench) status() StorageStatus {
 	return s
 }
 
+// synced waits until everything is replicated, and counted: a replication leaves
+// the backlog before it is counted, and ends after that.
 func (b *bench) synced() {
 	b.Helper()
-	b.until("caught up", func() bool { return b.status().Backlog.Blobs == 0 })
+	b.until("caught up", func() bool { return b.status().Backlog.Blobs == 0 && b.registry.transfers.count(replication) == 0 })
+}
+
+// hydrated waits until no blob is being fetched. Until then, another pull of the
+// same blob asks for nothing.
+func (b *bench) hydrated() {
+	b.Helper()
+	b.until("no hydration", func() bool { return b.registry.transfers.count(hydration) == 0 })
 }
 
 func (b *bench) onDisk(key domain.BlobKey) bool {
@@ -386,6 +395,7 @@ func TestHydrationIsChecked(t *testing.T) {
 			remote.set(key, []byte(bad))
 			pull()
 			b.until("refused", func() bool { return b.status().Hydrations.Error == int64(i+1) })
+			b.hydrated()
 			if b.onDisk(key) {
 				b.Fatalf("took %q", bad)
 			}
@@ -403,7 +413,7 @@ func TestHydrationIsChecked(t *testing.T) {
 		goOn()
 		b.until("fetched", func() bool { return b.onDisk(key) })
 		must(b.T, b.read("good"))
-		b.until("ended", func() bool { return b.registry.transfers.count(hydration) == 0 })
+		b.hydrated()
 		if n := remote.gets.Load(); n != 1 {
 			b.Errorf("fetched %d times", n)
 		}
@@ -598,7 +608,7 @@ func TestStorageModes(t *testing.T) {
 		remote := &fakeRemote{objects: map[domain.BlobKey][]byte{}}
 		b.registry.Remote = remote
 		must(b.T, b.registry.Start(ctx))
-		b.transfer()
+		stop := b.transfer()
 		must(b.T, b.read("old"))
 		if err := b.setMode(domain.StorageS3); !errors.Is(err, domain.ErrInUse) {
 			b.Errorf("left the disk with blobs only there: %v", err)
@@ -638,6 +648,7 @@ func TestStorageModes(t *testing.T) {
 			b.Errorf("download: %+v, %v", got, err)
 		}
 		b.until("fetched", func() bool { return b.read("old") == nil })
+		stop()
 		b.registry.Remote = nil
 		must(b.T, b.registry.Start(ctx)) // the local mode needs none
 		must(b.T, b.read("old"))

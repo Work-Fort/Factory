@@ -111,8 +111,10 @@ func TestDualStorage(t *testing.T) {
 		if got := store.names(); !slices.Equal(got, []string{object}) {
 			t.Fatalf("objects: %v", got)
 		}
-		if f.metric(`factory_blob_replication_total{result="ok"}`) != 1 || f.metric("factory_blob_replication_oldest_age_seconds") != 0 {
-			t.Error("the replication wasn't counted")
+		// It leaves the backlog just before it is counted.
+		f.until("counted", func() bool { return f.metric(`factory_blob_replication_total{result="ok"}`) == 1 })
+		if age := f.metric("factory_blob_replication_oldest_age_seconds"); age != 0 {
+			t.Errorf("the oldest of no blobs waits for %v s", age)
 		}
 
 		pull := func() response { return f.v2("GET", "/v2/a/x/blobs/"+d, token, nil, nil) }
