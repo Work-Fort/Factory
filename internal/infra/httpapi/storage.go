@@ -54,14 +54,16 @@ type queuedJSON struct {
 	QueuedBytes int64 `json:"queued_bytes"`
 }
 
-func queued(a domain.Amount) answer { return answer{http.StatusOK, queuedJSON{a.Blobs, a.Bytes}} }
+func queued(a domain.Amount) answer {
+	return answer{status: http.StatusOK, body: queuedJSON{a.Blobs, a.Bytes}}
+}
 
 // storageRoutes are for service admins only.
 func (l *listener) storageRoutes(handle handler) {
 	c := l.Control
 	handle("GET /api/v1/storage/status", func(r *http.Request, by domain.Caller) (answer, error) {
 		s, err := c.StorageStatus(r.Context(), by)
-		return answer{http.StatusOK, toStorageStatus(s)}, err
+		return answer{status: http.StatusOK, body: toStorageStatus(s)}, err
 	})
 	handle("POST /api/v1/storage/decrypt", func(r *http.Request, by domain.Caller) (answer, error) {
 		in, err := read[struct {

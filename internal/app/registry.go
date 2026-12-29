@@ -32,6 +32,7 @@ type Stores struct {
 	Removals  domain.RemovalStore
 	Trash     domain.GarbageStore
 	Queue     domain.ReplicationStore
+	Retention domain.RetentionStore
 	Staging   domain.UploadStaging
 	Local     domain.LocalContent
 	Remote    domain.RemoteContent
@@ -562,7 +563,7 @@ func (r *Registry) Run(ctx context.Context) {
 }
 
 // Tidy drops abandoned uploads and what deleted repositories and garbage
-// collections left behind.
+// collections left behind, and deletes by the retention rules that are enabled.
 func (r *Registry) Tidy(ctx context.Context) error {
 	set, err := r.Settings.Settings(ctx)
 	if err != nil {
@@ -576,7 +577,7 @@ func (r *Registry) Tidy(ctx context.Context) error {
 	for _, u := range stale {
 		r.dropStale(ctx, u)
 	}
-	return errors.Join(r.finishRemovals(ctx), r.finishBlobRemovals(ctx), r.finishObjectRemovals(ctx))
+	return errors.Join(r.prune(ctx), r.finishRemovals(ctx), r.finishBlobRemovals(ctx), r.finishObjectRemovals(ctx))
 }
 
 func (r *Registry) dropStale(ctx context.Context, u domain.Upload) {

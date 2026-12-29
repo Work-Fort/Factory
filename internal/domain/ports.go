@@ -180,6 +180,45 @@ type TagPolicyStore interface {
 	SetTagPolicy(ctx context.Context, repo ImageRepoID, patterns []string, expected int64) (TagPolicy, error)
 }
 
+// RetentionStore keeps the rules by which tags and manifests are deleted, and does
+// so. Everything about one repository is read and changed in one step.
+//
+// grace is the time since when pushes are too recent for their manifests to be
+// deleted.
+type RetentionStore interface {
+	RetentionDefault(ctx context.Context) (RetentionDefault, error)
+	// SetRetentionDefault fails with a StaleRevisionError as in PinStore.
+	SetRetentionDefault(ctx context.Context, rule RetentionRule, expected int64) (RetentionDefault, error)
+	RetentionPolicy(ctx context.Context, repo ImageRepoID) (RetentionPolicy, error)
+	// SetRetentionPolicy goes back to the default without custom, and only if that
+	// is still at the revision expectedDefault. It fails with a StaleError.
+	SetRetentionPolicy(ctx context.Context, repo ImageRepoID, custom *RetentionRule, expected, expectedDefault int64) (RetentionPolicy, error)
+
+	// PreviewRetention keeps what rule would delete at the time asOf, or the
+	// effective rule without one, until expires.
+	PreviewRetention(ctx context.Context, repo ImageRepoID, caller string, rule *RetentionRule, asOf, grace, expires time.Time) (RetentionSnapshot, error)
+	// RetentionSnapshot fails with ErrNotFound if it was dropped.
+	RetentionSnapshot(ctx context.Context, repo ImageRepoID, caller, id string) (RetentionSnapshot, error)
+	// ApplyRetention deletes what is left of a snapshot, or nothing: it fails with
+	// a StaleError if a part of it no longer qualifies or it has expired at now, and
+	// with ErrForbidden if none of the grants is there any more. Blobs stay for
+	// garbage collection.
+	ApplyRetention(ctx context.Context, repo ImageRepoID, id string, idem Idempotency, grants []string, now, grace time.Time) (RetentionOutcome, error)
+
+	// AutomaticRetention names the repositories whose effective rule is enabled.
+	AutomaticRetention(ctx context.Context) ([]ImageRepository, error)
+	// PruneRepository deletes up to limit tags and limit manifests by the effective
+	// rule, or nothing if that isn't enabled.
+	PruneRepository(ctx context.Context, repo ImageRepoID, now, grace time.Time, limit int) (PrunedBatch, error)
+
+	// RepositoryUse looks at other repositories only for effects.
+	RepositoryUse(ctx context.Context, repo ImageRepoID, now, grace time.Time, effects bool) (RepositoryUse, error)
+	StorageUse(ctx context.Context) (StorageUse, error)
+	// Reclaimable estimates what the effective rule and then a garbage collection
+	// would free in each repository alone. Those without a criterion are left out.
+	Reclaimable(ctx context.Context, repos []ImageRepoID, now, grace time.Time) (map[ImageRepoID]int64, error)
+}
+
 // ImageStore shows the manifests of a repository with their tags and pins.
 type ImageStore interface {
 	Image(ctx context.Context, repo ImageRepoID, d Digest) (Image, error)

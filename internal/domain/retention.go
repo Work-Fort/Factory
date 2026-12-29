@@ -200,3 +200,12 @@ type StaleRevisionError struct{ Current int64 }
 func (e *StaleRevisionError) Error() string {
 	return fmt.Sprintf("the revision is %d now: read again and decide again", e.Current)
 }
+
+// StaleError says that something no longer holds that a change was based on, and
+// names the field of the request that says it.
+type StaleError struct {
+	Field, Problem string
+	Current        int64 // the revision, if it is about one
+}
+
+func (e *StaleError) Error() string { return e.Problem }

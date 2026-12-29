@@ -216,14 +216,18 @@ func (s *Store) DeleteRepository(ctx context.Context, id domain.ImageRepoID) err
 		if err := q.unprotected(ctx, id); err != nil {
 			return err
 		}
+		// Before the records of blobs that were deleted earlier go: their bytes are
+		// still there too.
+		if err := q.exec(ctx, `INSERT INTO removals (repo_id, namespace_id, size) SELECT r.id, r.namespace_id, CAST(
+			(SELECT COALESCE(SUM(b.size), 0) FROM blobs b WHERE b.repo_id = r.id) +
+			(SELECT COALESCE(SUM(b.size), 0) FROM blob_removals b WHERE b.repo_id = r.id) AS BIGINT) FROM repositories r WHERE r.id = ?`, id); err != nil {
+			return err
+		}
 		// Their bytes go with the whole repository.
 		for _, table := range []string{"blob_removals", "remote_object_removals"} {
 			if err := q.exec(ctx, `DELETE FROM `+table+` WHERE repo_id = ?`, id); err != nil {
 				return err
 			}
-		}
-		if err := q.exec(ctx, `INSERT INTO removals (repo_id, namespace_id) SELECT id, namespace_id FROM repositories WHERE id = ?`, id); err != nil {
-			return err
 		}
 		return q.execOne(ctx, `DELETE FROM repositories WHERE id = ?`, id)
 	})

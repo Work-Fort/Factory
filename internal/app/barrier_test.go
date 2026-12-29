@@ -85,7 +85,7 @@ func eachBench(t *testing.T, test func(b *bench)) {
 		now := func() time.Time { return time.Now().Add(time.Duration(b.later.Load())) }
 		auth := NewAuthorizer(db, nil)
 		b.registry = NewRegistry(Stores{Repos: db, Settings: db, Uploads: db, Blobs: db, Manifests: db, Removals: db, Trash: b.gates,
-			Queue: db, Staging: disk, Local: b.gates}, auth, nil, now)
+			Queue: db, Retention: db, Staging: disk, Local: b.gates}, auth, nil, now)
 		b.control = NewControl(ControlStores{Namespaces: db, Repositories: db, Grants: db, Keys: db, Settings: db, Pins: db, Policies: db, Images: db},
 			auth, b.registry, now, nil)
 		n, err := db.CreateNamespace(ctx, domain.Namespace{Slug: "a"}, domain.Idempotency{})
