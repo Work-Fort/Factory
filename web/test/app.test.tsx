@@ -510,7 +510,7 @@ describe('old tags', () => {
     storage = { ...storage, estimated_reclaimable_bytes: '0' };
     unmount(el);
     await openTab();
-    expect(rows().at(-1)).toBe('Freed by the saved rule, after a clean-up0 B');
+    expect(rows().at(-1)).toBe('Freed by saved rule, after clean-up0 B');
   });
 
   it('says what a rule keeps while it is edited', async () => {

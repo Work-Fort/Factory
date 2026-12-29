@@ -228,7 +228,7 @@ function Breakdown(props: { storage: RepositoryStorage }) {
       { name: 'Kept by immutable tags', size: s.immutableTagBytes },
       { name: 'Not kept by a pin or an immutable tag', size: s.unpinnedBytes },
       { name: 'Not part of any image', size: s.unreferencedBytes },
-      { name: 'Freed by the saved rule, after a clean-up', size: s.estimatedReclaimableBytes },
+      { name: 'Freed by saved rule, after clean-up', size: s.estimatedReclaimableBytes },
     ].filter((r) => r.size !== undefined);
   };
   return (
