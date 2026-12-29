@@ -137,7 +137,7 @@ function blocked(s: StorageStatus): JSX.Element {
   if (!s.encryption_configured) {
     return (
       <>
-        Not available: the service has no encryption keys. Start it with <code>--s3-encryption-key-file</code> to use this.
+        Not available: the service has no encryption keys. Start it with <code style={{ 'white-space': 'nowrap' }}>--s3-encryption-key-file</code> to use this.
       </>
     );
   }
