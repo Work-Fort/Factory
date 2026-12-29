@@ -505,23 +505,23 @@ describe('old tags', () => {
   it('leaves out what is not known, and shows a 0 that is', async () => {
     await openTab();
     const rows = () => [...el.querySelectorAll('dl > div')].map((d) => d.textContent);
-    expect(rows()).toEqual(['Stored in this repository3 KiB', 'Kept by pins0 B', 'Not kept by a pin or an immutable tag1 KiB']);
-    expect(text()).toContain('deleting tags may free 0 bytes');
+    expect(rows()).toEqual(['Total stored3 KiB', 'Pinned0 B', 'Unpinned1 KiB']);
+    expect(text()).toContain('Shared layers can count in more than one row.');
     storage = { ...storage, estimated_reclaimable_bytes: '0' };
     unmount(el);
     await openTab();
-    expect(rows().at(-1)).toBe('Freed by saved rule, after clean-up0 B');
+    expect(rows().at(-1)).toBe('Reclaimable after clean-up0 B');
   });
 
   it('says what a rule keeps while it is edited', async () => {
     await openTab();
-    expect(text()).toContain('Keeps the 10 newest tags, and any tag younger than 30 days. Nothing is deleted automatically.');
+    expect(text()).toContain('Keeps the 10 newest tags and any tag under 30 days old. Auto-delete is off.');
     await choose('custom');
     await enter('Newest tags to keep', 1);
     await enter('Days to keep a tag', null);
-    expect(text()).toContain('Keeps the newest tag. Nothing is deleted automatically.');
+    expect(text()).toContain('Keeps the newest tag. Auto-delete is off.');
     await enter('Newest tags to keep', null);
-    expect(text()).toContain('Keeps every tag, because no limit is set.');
+    expect(text()).toContain('No limit set. All tags stay. Auto-delete is off.');
     expect(button('Save rule').disabled).toBe(false);
     await turn(true);
     expect(text()).toContain('Set a limit first');
@@ -529,7 +529,7 @@ describe('old tags', () => {
     await enter('Days to keep a tag', 36_501);
     expect(button('Save rule').disabled).toBe(true);
     await enter('Days to keep a tag', 1);
-    expect(text()).toContain('Keeps any tag younger than 1 day.');
+    expect(text()).toContain('Keeps tags under 1 day old. Older tags delete automatically.');
     expect(button('Save rule').disabled).toBe(false);
   });
 
@@ -542,7 +542,7 @@ describe('old tags', () => {
     const rule = { enabled: true, keep_last_tags: 10, max_age_days: 0 };
     expect(changes()).toEqual([['POST', '/repositories/img_1/retention/preview', { candidate_rule: rule, page_size: 1 }]]);
     expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Delete 2 tags and 1 manifest?');
-    expect(dialogText()).toContain("can't be undone");
+    expect(dialogText()).toContain("Keeps the newest tag. Pins and immutable tags stay.Saves the rule and deletes matching tags automatically. This can't be undone.");
     await press('Cancel');
     expect(dialog()).toBe(null);
     expect(changes().length).toBe(1);
@@ -550,7 +550,7 @@ describe('old tags', () => {
     expect(button('Delete 2 tags', dialog()!).getAttribute('color')).toBe('error');
     await submit();
     expect(changes().at(-1)).toEqual(['PUT', '/repositories/img_1/retention-policy', { source: 'RETENTION_POLICY_SOURCE_CUSTOM', rule, expected_revision: '1' }]);
-    expect(text()).toContain('The rule was saved');
+    expect(text()).toContain('Rule saved Old tags will delete automatically.');
     expect(dialog()).toBe(null);
   });
 
@@ -573,7 +573,7 @@ describe('old tags', () => {
     await openTab();
     await enter('Newest tags to keep', 3);
     expect(button('Preview').disabled).toBe(true);
-    expect(text()).toContain('Save or discard your changes first');
+    expect(text()).toContain('Save or discard your changes before previewing.');
     await press('Discard changes');
     expect(button('Preview').disabled).toBe(false);
     await press('Preview');
@@ -605,7 +605,7 @@ describe('old tags', () => {
     expect(first).toEqual(second); // with the same key, so that it happens once
     expect(first![2]).toMatchObject({ preview_token: 'p', confirm: true });
     expect(text()).toContain('Deleted 1 tag and 1 manifest');
-    expect(text()).toContain('Skipped 1 tag, gone already or still needed: two.');
+    expect(text()).toContain('Freed 0 B of manifests. Unused layers clear on clean-up. Skipped 1 tag already gone: two.');
   });
 
   it('stay when something changed since the preview, or nothing qualifies', async () => {
@@ -615,11 +615,12 @@ describe('old tags', () => {
     await press('Delete tags');
     apply = () => [409, { code: 'FACTORY_ERROR_CODE_STALE_REVISION', message: 'stale', field: 'preview_token' }];
     await submit();
-    expect(dialogText()).toContain('nothing was deleted. Close this and preview again.');
+    expect(dialogText()).toContain('Things changed since your preview. Close this and run Preview again.');
     await press('Cancel');
     previews = () => ({});
     await press('Preview');
     expect(text()).toContain('Nothing to delete');
+    expect(text()).toContain('No tags or manifests match the saved rule.');
     expect(() => button('Delete tags')).toThrow();
   });
 
@@ -634,7 +635,9 @@ describe('old tags', () => {
     await enter('Newest tags to keep', 5);
     await send(button('Save default').closest('form')!, 'submit');
     expect(changes()).toEqual([]);
-    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toContain('every repository that uses the Fort default');
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Auto-delete old tags across default repositories?');
+    expect(dialogText()).toContain("Keeps the 5 newest tags. Applies to every repository using the Fort default.Pins and immutable tags stay. This can't be undone.");
+    expect(button('Turn on', dialog()!).getAttribute('color')).toBe('error');
     await submit();
     expect(changes()).toEqual([['PUT', '/retention-policy', { rule: { enabled: true, keep_last_tags: 5, max_age_days: 0 }, expected_revision: '3' }]]);
   });
