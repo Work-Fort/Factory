@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -920,5 +921,45 @@ func TestPreviewVectors(t *testing.T) {
 				}
 			}
 		}
+	})
+}
+
+// TestUsageCountsObjects counts a blob once for all manifests of a repository
+// that need it, and once more for another repository that it was mounted in:
+// that has a copy of its own, which its quota pays for.
+func TestUsageCountsObjects(t *testing.T) {
+	each(t, func(f *factory) {
+		a, b := f.pruned("a"), f.pruned("b")
+		layer := bytes.Repeat([]byte("l"), 10_000)
+		a.pushBlob(a.name, a.push, layer)
+		want := int64(len(layer))
+		for _, tag := range []string{"one", "two"} {
+			m, err := json.Marshal(obj{"schemaVersion": 2, "mediaType": domain.MediaOCIManifest, "config": descriptor(ociConfig, layer),
+				"layers": []obj{}, "annotations": obj{"for": tag}})
+			must(t, err)
+			a.pushManifest(a.name, tag, a.push, domain.MediaOCIManifest, m)
+			want += int64(len(m))
+		}
+		only := a.user("ann", "read")
+		check := func(secret string, visible, live int64) {
+			t.Helper()
+			if n := f.usage(secret, "").GetVisibleLiveBytes(); n != visible {
+				t.Errorf("%d bytes are visible, want %d", n, visible)
+			}
+			if n := f.usage(f.admin(), "").FortTotals.GetLiveBytes(); n != live {
+				t.Errorf("%d bytes in all, want %d", n, live)
+			}
+		}
+		check(only, want, want)
+
+		k := f.api(201, f.admin(), "POST", "/api-keys", obj{"name": "both"})
+		f.grant(k["principal"].(string), a.ns, "", "read")
+		f.grant(k["principal"].(string), b.ns, "", "read", "write")
+		token := f.login(k["key"].(string), "repository:a/x:pull", "repository:b/x:pull,push")
+		f.want(f.v2("POST", "/v2/b/x/blobs/uploads/?mount="+digestOf(layer)+"&from=a/x", token, nil, nil), 201)
+		mounted := want + int64(len(layer))
+		check(only, want, mounted)
+		b.user("ann", "read")
+		check(only, mounted, mounted)
 	})
 }

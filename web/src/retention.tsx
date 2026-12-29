@@ -243,7 +243,7 @@ function Breakdown(props: { storage: RepositoryStorage }) {
             {(r) => (
               <div>
                 <dt>{r.name}</dt>
-                <dd style={{ 'white-space': 'nowrap' }}>{bytes(r.size!)}</dd>
+                <dd>{bytes(r.size!)}</dd>
               </div>
             )}
           </For>

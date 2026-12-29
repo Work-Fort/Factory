@@ -128,6 +128,11 @@ below `/api/v1`) is the `StorageUsage` that every WorkFort service has: the
 repositories that the caller may read, the largest first. `fort_totals` needs
 `registry:admin` or `registry:gc` on the service.
 
+Bytes are counted as quotas are: a layer once in each repository that has it,
+however many images there need it. A layer that was mounted from another
+repository is a copy of its own and counts there too, even if the disk has it
+only once.
+
 ## Storage
 
 `--s3-endpoint` and the flags next to it say how to reach S3-compatible storage
