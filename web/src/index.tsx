@@ -17,6 +17,7 @@ export const manifest = {
   label: 'Factory',
   route: '/factory',
   display: 'nav',
+  icon: 'package',
 } as const;
 
 const mounted = new WeakMap<HTMLElement, () => void>();

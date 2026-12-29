@@ -133,7 +133,7 @@ afterEach(() => {
 
 describe('the module', () => {
   it('says the same as /ui/health', () => {
-    expect(manifest).toEqual({ name: 'factory', label: 'Factory', route: '/factory', display: 'nav' });
+    expect(manifest).toEqual({ name: 'factory', label: 'Factory', route: '/factory', display: 'nav', icon: 'package' });
   });
 
   it('asks nothing more once it is unmounted', async () => {
