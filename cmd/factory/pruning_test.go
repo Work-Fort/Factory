@@ -604,7 +604,8 @@ func TestHiddenReferences(t *testing.T) {
 				return string(encode(t, u))
 			}
 			see := func(secret string) string {
-				return usage(secret) + string(encode(t, p.storage(secret))) + string(encode(t, p.preview(secret, &factoryv1.PreviewRetentionRequest{})))
+				repo := p.api(200, secret, "GET", "/repositories/"+p.repo, nil) // with its quota
+				return fmt.Sprint(repo["used_bytes"], repo["quota_bytes"]) + usage(secret) + string(encode(t, p.storage(secret))) + string(encode(t, p.preview(secret, &factoryv1.PreviewRetentionRequest{})))
 			}
 			full = see(fullUser)
 			freed = p.storage(fullUser).GetEstimatedReclaimableBytes()
@@ -670,6 +671,12 @@ func TestStorageUsage(t *testing.T) {
 		}
 		if other := f.usage(f.admin(), "?bucket_kind=channel"); len(other.Buckets) != 0 || other.GetVisibleLiveBytes() != sum || other.FortTotals.GetLiveBytes() != sum {
 			t.Errorf("of another kind: %v", other)
+		}
+
+		// What a repository took that was deleted before this was recorded.
+		f.sql(`INSERT INTO removals (repo_id, namespace_id) VALUES ('old', 'old')`)
+		if u := f.usage(f.admin(), ""); u.FortTotals.PendingGcBytes != nil || u.FortTotals.GetLiveBytes() != sum {
+			t.Errorf("with an unknown size: %v", u)
 		}
 
 		viewer := a.user("kim", "admin")

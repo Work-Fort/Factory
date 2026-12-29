@@ -58,6 +58,9 @@ the `PATCH` and `DELETE` routes are Factory's own and not in that contract.
 | `/repositories/{id}/pins` | `GET`, `POST` |
 | `/repositories/{id}/pins/{name}`, `/repositories/{id}/pins/{name}/delete` | `PUT`; `POST` |
 | `/repositories/{id}/tag-policy` | `GET`, `PUT` |
+| `/repositories/{id}/storage` | `GET` |
+| `/retention-policy`, `/repositories/{id}/retention-policy` | `GET`, `PUT` |
+| `/repositories/{id}/retention/preview`, `/repositories/{id}/retention/apply` | `POST` |
 | `/repositories/{id}/gc` | `POST` |
 | `/gc` | `POST` |
 | `/grants`, `/grants/{id}` | `GET`, `POST`; `DELETE` |
@@ -89,6 +92,41 @@ and other artifacts that refer to a kept image. Pushes and changes wait
 meanwhile, for up to 10 seconds, and are then told to try again (`503`, or `409`
 in the API). Pulls go on. `/repositories/{id}/gc` only deletes the blobs of one
 repository that have no manifest there.
+
+### Old tags
+
+A **retention policy** says which tags are old: all but the `keep_last_tags`
+newest and those that changed in the last `max_age_days`. 0 is no limit, and a
+tag that either limit keeps stays. So does everything that a pin or an immutable
+tag protects, and what was pushed within `gc_grace_seconds`. Old tags are deleted
+with the manifests that nothing leads to after that; no manifest is while an
+upload to the repository is unfinished.
+
+`/retention-policy` is the default of the service, for its admins. A repository
+uses that, or has a `rule` of its own, even one that turns it off:
+
+```sh
+api /repositories/$REPO_ID/retention-policy -X PUT -d '{"source": "RETENTION_POLICY_SOURCE_CUSTOM", "rule": {"enabled": true, "keep_last_tags": 10, "max_age_days": 30}, "expected_revision": "1"}'
+```
+
+With `enabled`, old tags are deleted every 10 minutes, in steps, and the log says
+which rule did it (`retention applied`). Without it, `/retention/preview` shows
+what the rule would delete, and gives a `preview_token` for 15 minutes.
+`/retention/apply` deletes just that, or nothing (`409`) if any of it moved or is
+needed by now. A preview of a `candidate_rule` has no token. This takes
+`registry:admin` on the repository; `registry:gc` alone doesn't allow it.
+
+Layers stay, and count, until the next `/gc`. How much that would free also
+depends on repositories that the caller may not see, so only who also has
+`registry:admin` or `registry:gc` on the service is told.
+
+### What is stored
+
+`/repositories/{id}/storage` says what pins and immutable tags keep. Images share
+layers, so its numbers overlap. `GET /v1/storage/usage` on both listeners (not
+below `/api/v1`) is the `StorageUsage` that every WorkFort service has: the
+repositories that the caller may read, the largest first. `fort_totals` needs
+`registry:admin` or `registry:gc` on the service.
 
 ## Storage
 

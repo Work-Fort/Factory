@@ -468,3 +468,184 @@ describe('a pin', () => {
     expect(dialogText()).toContain('Someone else changed this meanwhile');
   });
 });
+
+describe('old tags', () => {
+  const digest = (c: string) => `sha256:${c.repeat(64)}`;
+  const off = { enabled: false };
+  let policy: Record<string, unknown>;
+  let storage: Record<string, unknown>;
+  let previews: (body: Record<string, unknown>) => unknown;
+  let apply: () => unknown;
+  const twoTags = { total_tags: '2', total_manifests: '1', manifest_bytes: '500', effective_rule: { keep_last_tags: 1 } };
+
+  beforeEach(() => {
+    policy = { source: 'RETENTION_POLICY_SOURCE_DEFAULT', effective_rule: off, fort_default: { enabled: false, keep_last_tags: 10, max_age_days: 30 }, revision: '1', fort_default_revision: '4' };
+    storage = { live_bytes: '3072', pinned_bytes: '0', unpinned_bytes: '1024' };
+    previews = () => ({ ...twoTags });
+    apply = () => ({ deleted_tags: '2', deleted_manifests: '1', deleted_manifest_bytes: '500' });
+    answer = ({ method, path, body }) => {
+      if (path === '/repositories/img_1/storage') return { ...storage, retention_policy: policy };
+      if (path === '/repositories/img_1/retention-policy' && method === 'PUT') {
+        policy = { ...policy, ...(body as object), effective_rule: (body as { rule?: object }).rule ?? policy.fort_default, custom_rule: (body as { rule?: object }).rule, revision: '2' };
+        return policy;
+      }
+      if (path.endsWith('/retention/preview')) return previews(body as Record<string, unknown>);
+      if (path.endsWith('/retention/apply')) return apply();
+      return { image_repo_id: 'img_1', namespace_id: 'ns_1', name: 'x', full_name: 'a/x', quota_bytes: 0, used_bytes: 0, created_at: '2026-12-01T00:00:00Z' };
+    };
+  });
+  const custom = (rule: object) => {
+    policy = { ...policy, source: 'RETENTION_POLICY_SOURCE_CUSTOM', custom_rule: rule, effective_rule: rule };
+  };
+  const openTab = () => open('/repositories/img_1?tab=storage');
+  const choose = (value: string) => send(el.querySelector('void-radio-group')!, 'void-change', { value });
+  const enter = (title: string, value: number | null) => send(row(title).querySelector('void-number-input')!, 'void-change', { value });
+  const turn = (checked: boolean) => send(flip(), 'void-change', { checked });
+
+  it('leaves out what is not known, and shows a 0 that is', async () => {
+    await openTab();
+    const rows = () => [...el.querySelectorAll('dl > div')].map((d) => d.textContent);
+    expect(rows()).toEqual(['Stored in this repository3 KiB', 'Kept by pins0 B', 'Not kept by a pin or an immutable tag1 KiB']);
+    expect(text()).toContain('deleting tags may free 0 bytes');
+    storage = { ...storage, estimated_reclaimable_bytes: '0' };
+    unmount(el);
+    await openTab();
+    expect(rows().at(-1)).toBe('Freed if the saved rule ran now0 B');
+  });
+
+  it('says what a rule keeps while it is edited', async () => {
+    await openTab();
+    expect(text()).toContain('Keeps the 10 newest tags, and any tag younger than 30 days. Nothing is deleted automatically.');
+    await choose('custom');
+    await enter('Newest tags to keep', 1);
+    await enter('Days to keep a tag', null);
+    expect(text()).toContain('Keeps the newest tag. Nothing is deleted automatically.');
+    await enter('Newest tags to keep', null);
+    expect(text()).toContain('Keeps every tag, because no limit is set.');
+    expect(button('Save rule').disabled).toBe(false);
+    await turn(true);
+    expect(text()).toContain('Set a limit first');
+    expect(button('Save rule').disabled).toBe(true);
+    await enter('Days to keep a tag', 36_501);
+    expect(button('Save rule').disabled).toBe(true);
+    await enter('Days to keep a tag', 1);
+    expect(text()).toContain('Keeps any tag younger than 1 day.');
+    expect(button('Save rule').disabled).toBe(false);
+  });
+
+  it('are deleted automatically only after a preview and a confirmation', async () => {
+    await openTab();
+    await choose('custom');
+    await turn(true);
+    await enter('Days to keep a tag', null);
+    await send(el.querySelector('form')!, 'submit');
+    const rule = { enabled: true, keep_last_tags: 10, max_age_days: 0 };
+    expect(changes()).toEqual([['POST', '/repositories/img_1/retention/preview', { candidate_rule: rule, page_size: 1 }]]);
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Delete 2 tags and 1 manifest?');
+    expect(dialogText()).toContain("can't be undone");
+    await press('Cancel');
+    expect(dialog()).toBe(null);
+    expect(changes().length).toBe(1);
+    await send(el.querySelector('form')!, 'submit');
+    expect(button('Delete 2 tags', dialog()!).getAttribute('color')).toBe('error');
+    await submit();
+    expect(changes().at(-1)).toEqual(['PUT', '/repositories/img_1/retention-policy', { source: 'RETENTION_POLICY_SOURCE_CUSTOM', rule, expected_revision: '1' }]);
+    expect(text()).toContain('The rule was saved');
+    expect(dialog()).toBe(null);
+  });
+
+  it('go back to the Fort default as it was read', async () => {
+    custom({ enabled: true, keep_last_tags: 5 });
+    await openTab();
+    await choose('default');
+    await send(el.querySelector('form')!, 'submit');
+    expect(changes()).toEqual([
+      ['PUT', '/repositories/img_1/retention-policy', { source: 'RETENTION_POLICY_SOURCE_DEFAULT', expected_revision: '1', expected_fort_default_revision: '4' }],
+    ]);
+  });
+
+  it('are previewed with the saved rule, page by page, and deleted once', async () => {
+    custom({ keep_last_tags: 1 });
+    previews = (body) =>
+      body.page_token
+        ? { ...twoTags, manifests: [{ digest: digest('b'), size_bytes: '500' }], preview_token: 'p' }
+        : { ...twoTags, tags: ['one', 'two'].map((tag) => ({ tag, digest: digest('b'), updated_at: '2026-01-01T00:00:00Z' })), next_page_token: 'n', preview_token: 'p' };
+    await openTab();
+    await enter('Newest tags to keep', 3);
+    expect(button('Preview').disabled).toBe(true);
+    expect(text()).toContain('Save or discard your changes first');
+    await press('Discard changes');
+    expect(button('Preview').disabled).toBe(false);
+    await press('Preview');
+    expect(changes()).toEqual([['POST', '/repositories/img_1/retention/preview', { page_size: 25 }]]);
+    expect(text()).toContain('2 tags and 1 manifest to delete');
+    const names = () => [...el.querySelectorAll('tbody tr')].map((r) => r.querySelector('td')!.textContent);
+    expect(names()).toEqual(['one', 'two']);
+    await send(el.querySelector('void-pagination')!, 'void-change', { value: 2 });
+    expect(changes().at(-1)![2]).toEqual({ page_token: 'n', page_size: 25 });
+    expect(names()).toEqual(['Manifest']);
+    await send(el.querySelector('void-pagination')!, 'void-change', { value: 1 });
+    expect(names()).toEqual(['one', 'two']);
+    expect(changes().length).toBe(2); // the first page isn't another preview
+
+    await press('Delete tags');
+    let tries = 0;
+    apply = () => (++tries === 1 ? [503, { message: 'busy' }] : { deleted_tags: '1', deleted_manifests: '1', skipped_tags_total: '1', skipped_tags: ['two'] });
+    await submit();
+    expect(dialogText()).toContain('busy');
+    await submit();
+    const [first, second] = changes().slice(-2);
+    expect(first).toEqual(second); // with the same key, so that it happens once
+    expect(first![2]).toMatchObject({ preview_token: 'p', confirm: true });
+    expect(text()).toContain('Deleted 1 tag and 1 manifest');
+    expect(text()).toContain('Skipped 1 tag, gone already or still needed: two.');
+  });
+
+  it('stay when something changed since the preview, or nothing qualifies', async () => {
+    custom({ keep_last_tags: 1 });
+    await openTab();
+    await press('Preview');
+    await press('Delete tags');
+    apply = () => [409, { code: 'FACTORY_ERROR_CODE_STALE_REVISION', message: 'stale', field: 'preview_token' }];
+    await submit();
+    expect(dialogText()).toContain('nothing was deleted. Close this and preview again.');
+    await press('Cancel');
+    previews = () => ({});
+    await press('Preview');
+    expect(text()).toContain('Nothing to delete');
+    expect(() => button('Delete tags')).toThrow();
+  });
+
+  it('have a default for the Fort, turned on only after a question', async () => {
+    const before = answer;
+    const plain = { storage_mode: 'local', encrypt_remote_blobs: false, replication_concurrency: 4, hydration_concurrency: 4, replication_stall_age_seconds: 1800 };
+    answer = (call) => (call.path === '/storage/status' ? now : call.path === '/settings' ? plain : call.path === '/retention-policy' ? { rule: {}, revision: '3' } : before(call));
+    await open('/storage');
+    const on = row('Delete old tags automatically').querySelector('void-switch')!;
+    await send(on, 'void-change', { checked: true });
+    expect(button('Save default').disabled).toBe(true);
+    await enter('Newest tags to keep', 5);
+    await send(button('Save default').closest('form')!, 'submit');
+    expect(changes()).toEqual([]);
+    expect(dialogText()).toContain('every repository that uses the Fort default');
+    await submit();
+    expect(changes()).toEqual([['PUT', '/retention-policy', { rule: { enabled: true, keep_last_tags: 5, max_age_days: 0 }, expected_revision: '3' }]]);
+  });
+});
+
+describe('the principal of a grant', () => {
+  it('is found by the name of a key', async () => {
+    answer = ({ path }) => (path.startsWith('/api-keys') ? { api_keys: [{ key_id: 'k', name: 'robot', principal: 'key:key_f02f7cb8-1111' }] } : {});
+    await open('/grants');
+    await press('New grant');
+    await type('Principal', 'rob');
+    await vi.advanceTimersByTimeAsync(300);
+    const box = field('Principal').querySelector('void-combobox')!;
+    expect(calls.at(-1)!.path).toContain('q=rob');
+    expect([...box.querySelectorAll('void-option')].map((o) => [o.getAttribute('value'), o.textContent])).toEqual([['key:key_f02f7cb8-1111', 'robot (key:key_f02f7cb8…)']]);
+    await type('Principal', 'user:kim');
+    const before = calls.length;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls.length).toBe(before); // only keys can be searched for
+  });
+});

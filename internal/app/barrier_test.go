@@ -58,6 +58,13 @@ func (g *gates) Delete(ctx context.Context, key domain.BlobKey) error {
 	return g.LocalContent.Delete(ctx, key)
 }
 
+func (g *gates) DeleteRepository(ctx context.Context, ns domain.NamespaceID, repo domain.ImageRepoID) error {
+	if g.broken.Load() {
+		return errors.New("the disk is away")
+	}
+	return g.LocalContent.DeleteRepository(ctx, ns, repo)
+}
+
 type bench struct {
 	*testing.T
 	db       *sqlstore.Store
