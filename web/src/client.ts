@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { DescMessage, MessageShape } from '@bufbuild/protobuf';
 import {
+  ApplyRetentionResponseSchema,
   FactoryErrorCode,
   FactoryErrorSchema,
   FactoryListImagesResponseSchema,
+  FortRetentionPolicySchema,
   fromWireJson,
   GCMode,
   ImagePinKind,
   ImagePinSchema,
   ListPinsResponseSchema,
+  PreviewRetentionResponseSchema,
+  RepositoryStorageSchema,
+  RetentionPolicySchema,
   RunGCResponseSchema,
   TagPolicySchema,
   type ImageManifest,
@@ -134,6 +139,13 @@ export interface APIKey {
   expires_at?: string;
   /** Only in the answer that made it. */
   key?: string;
+}
+
+/** Which tags are kept. 0 is no limit. */
+export interface Rule {
+  enabled: boolean;
+  keep_last_tags: number;
+  max_age_days: number;
 }
 
 export interface PinChange {
@@ -289,6 +301,38 @@ export function createClient(apiBase: string) {
         TagPolicySchema,
         await call('PUT', `/repositories/${id(repo)}/tag-policy`, { immutable_patterns: patterns, expected_revision: String(revision) }),
       ),
+
+    repositoryStorage: async (repo: string, signal?: AbortSignal) =>
+      as(RepositoryStorageSchema, await get(`/repositories/${id(repo)}/storage`, signal)),
+    /** Gives a repository a rule of its own, or without one the Fort default as it was read. */
+    setRetention: async (repo: string, rule: Rule | undefined, revision: bigint, fortRevision: bigint) =>
+      as(
+        RetentionPolicySchema,
+        await call('PUT', `/repositories/${id(repo)}/retention-policy`, {
+          ...(rule
+            ? { source: 'RETENTION_POLICY_SOURCE_CUSTOM', rule }
+            : { source: 'RETENTION_POLICY_SOURCE_DEFAULT', expected_fort_default_revision: String(fortRevision) }),
+          expected_revision: String(revision),
+        }),
+      ),
+    /** What the saved rule deletes, or one that isn't saved. A token asks for more of the same preview. */
+    previewRetention: async (repo: string, ask: { rule?: Rule; size: number; token?: string }) =>
+      as(
+        PreviewRetentionResponseSchema,
+        await call('POST', `/repositories/${id(repo)}/retention/preview`, {
+          ...(ask.rule ? { candidate_rule: ask.rule } : {}),
+          ...(ask.token ? { page_token: ask.token } : {}),
+          page_size: ask.size,
+        }),
+      ),
+    applyRetention: async (repo: string, preview: string, key: string) =>
+      as(
+        ApplyRetentionResponseSchema,
+        await call('POST', `/repositories/${id(repo)}/retention/apply`, { preview_token: preview, confirm: true, idempotency_key: key }, undefined, LONG_TIMEOUT),
+      ),
+    fortRetention: async (signal?: AbortSignal) => as(FortRetentionPolicySchema, await get('/retention-policy', signal)),
+    setFortRetention: async (rule: Rule, revision: bigint) =>
+      as(FortRetentionPolicySchema, await call('PUT', '/retention-policy', { rule, expected_revision: String(revision) })),
 
     grants: (page: PageRequest, signal: AbortSignal) => list<Grant>('grants', '/grants', page, signal),
     createGrant: async (grant: NewGrant) => (await call('POST', '/grants', grant)) as Grant,

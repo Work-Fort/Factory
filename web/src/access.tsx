@@ -2,7 +2,7 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import { CAPABILITIES, type APIKey, type Capability, type Client, type Grant, type Namespace, type NewGrant, type Page, type Repository } from './client';
 import { on } from './events';
-import { moment } from './format';
+import { moment, shortPrincipal } from './format';
 import { createQuery } from './query';
 import { ActionDialog, Button, Choice, createList, createRefusals, DeleteDialog, ListTable, Text, Trouble, TYPING, Who } from './ui';
 
@@ -149,8 +149,13 @@ function Finder<T>(props: {
   value: string;
   onChange: (value: string) => void;
   helper?: string;
+  error?: string;
   disabled?: boolean;
+  /** Takes what is typed as it is too, so what is found is only suggested. */
+  free?: boolean;
+  placeholder?: string;
 }) {
+  const [chosen, setChosen] = createSignal('');
   const [typed, setTyped] = createSignal('');
   const [q, setQ] = createSignal('');
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -167,23 +172,30 @@ function Finder<T>(props: {
       <void-field
         label={props.label}
         helper={answer().data?.next ? `The first ${FOUND} matches are listed. Type more to find others.` : props.helper}
+        error={props.error}
         required
       >
         <void-combobox
           manual
+          allow-custom={props.free}
+          autofocus={props.free}
           required
-          placeholder={`Search for a ${props.label.toLowerCase()}`}
-          prop:value={props.value}
+          placeholder={props.placeholder ?? `Search for a ${props.label.toLowerCase()}`}
+          prop:value={props.free ? chosen() : props.value}
           prop:disabled={props.disabled ?? false}
           prop:loading={typed() !== q() || answer().loading}
           ref={[
             on<{ value: string }>('void-input', (d) => {
               const text = d.value.trim();
               setTyped(text);
+              if (props.free) props.onChange(text);
               clearTimeout(timer);
               timer = setTimeout(() => setQ(text), TYPING);
             }),
-            on<{ value: string }>('void-change', (d) => props.onChange(d.value)),
+            on<{ value: string }>('void-change', (d) => {
+              setChosen(d.value);
+              props.onChange(d.value);
+            }),
           ]}
         >
           <void-combobox-content>
@@ -234,13 +246,17 @@ function GrantDialog(props: { client: Client; saved: () => void; onClose: () => 
   };
   return (
     <ActionDialog title="New grant" action="Grant" disabled={!ready()} refusals={refusals} run={run} onClose={props.onClose}>
-      <Text
+      <Finder
         label="Principal"
-        helper="user:<sub>, key:<id>, mtls:<name> or project:<id>."
+        of="principals"
+        free
+        placeholder="Search for a key, or enter a principal"
+        helper="The name of an API key, or user:<sub>, mtls:<name> or project:<id>."
         error={refusals.at('principal')}
-        required
+        ask={async (q, signal) => (/^(user|mtls|project):/.test(q) ? { items: [], next: '' } : props.client.keys({ q, token: '', size: FOUND }, signal))}
+        option={(k: APIKey) => ({ value: k.principal, label: `${k.name} (${shortPrincipal(k.principal)})` })}
         value={principal()}
-        onInput={refusals.edit('principal', setPrincipal)}
+        onChange={refusals.edit('principal', setPrincipal)}
       />
       <Choice
         label="Capability"

@@ -8,6 +8,7 @@ import type { Client, Queued, Settings, StorageMode, StorageStatus } from './cli
 import { on } from './events';
 import { bytes, count, plural, span } from './format';
 import { createQuery } from './query';
+import { FortRetention } from './retention';
 import { ActionDialog, Button, createRefusals, Notice, problem, Trouble } from './ui';
 
 const POLL = 5_000;
@@ -56,6 +57,9 @@ export function Storage(props: { client: Client }) {
       </Show>
       <Show when={settings.answer().data} keyed>
         {(now: Settings) => <SettingsForm client={props.client} settings={now} changed={refresh} />}
+      </Show>
+      <Show when={settings.answer().data}>
+        <FortRetention client={props.client} />
       </Show>
     </>
   );
@@ -128,9 +132,15 @@ function Fact(props: { name: string; value: string; bad?: boolean }) {
 }
 
 /** Why the switch can't be used, or "". What is on can always be turned off. */
-function blocked(s: StorageStatus): string {
+function blocked(s: StorageStatus): JSX.Element {
   if (s.encrypt_remote_blobs) return '';
-  if (!s.encryption_configured) return 'Not available: the service has no encryption keys. Start it with --s3-encryption-key-file to use this.';
+  if (!s.encryption_configured) {
+    return (
+      <>
+        Not available: the service has no encryption keys. Start it with <code style={{ 'white-space': 'nowrap' }}>--s3-encryption-key-file</code> to use this.
+      </>
+    );
+  }
   if (s.storage_mode === 's3') {
     return 'Not available while object storage has the only copy, since clients can only download from it directly. Set the storage mode to “Local disk, copied to object storage” first.';
   }
@@ -184,11 +194,13 @@ function Backup(props: { client: Client; status: StorageStatus; changed: () => v
         <void-row>
           <void-row-text>
             <span>Encrypt backups in object storage</span>
-            <span data-void-type="caption">
-              {blocked(s()) || 'Copies are encrypted before they leave this service.'} Direct downloads from R2 (307) are disabled for objects while they are
-              encrypted: pulls are served from the local disk.
-            </span>
-            <Encrypting status={s()} />
+            <void-stack>
+              <span data-void-type="caption">
+                {blocked(s()) || 'Copies are encrypted before they leave this service.'} Direct downloads from R2 (307) are disabled for objects while they are
+                encrypted: pulls are served from the local disk.
+              </span>
+              <Encrypting status={s()} />
+            </void-stack>
           </void-row-text>
           <void-switch
             aria-label="Encrypt backups in object storage"
@@ -205,11 +217,13 @@ function Backup(props: { client: Client; status: StorageStatus; changed: () => v
           <void-row>
             <void-row-text>
               <span>{backups(s().encrypted_blobs, s().encrypted_bytes)} remain</span>
-              <span data-void-type="caption">
-                Direct R2 downloads remain unavailable for these blobs, and their encryption keys are still needed.
-                {s().storage_mode === 'dual' ? '' : ' Converting them needs the storage mode with copies.'}
-              </span>
-              <Decrypting status={s()} />
+              <void-stack>
+                <span data-void-type="caption">
+                  Direct R2 downloads remain unavailable for these blobs, and their encryption keys are still needed.
+                  {s().storage_mode === 'dual' ? '' : ' Converting them needs the storage mode with copies.'}
+                </span>
+                <Decrypting status={s()} />
+              </void-stack>
             </void-row-text>
             <Show when={s().pending_decrypt_blobs === 0} fallback={<void-state color="info" pulse>Converting</void-state>}>
               <Button size="sm" color="warning" disabled={s().storage_mode !== 'dual'} onPress={() => setAsking('convert')}>

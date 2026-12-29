@@ -54,7 +54,7 @@ func readMessage(r *http.Request, m proto.Message) ([]byte, error) {
 
 func message(status int, m proto.Message) (answer, error) {
 	body, err := wire.Marshal(m)
-	return answer{status, json.RawMessage(body)}, err
+	return answer{status: status, body: json.RawMessage(body)}, err
 }
 
 func stamp(t time.Time) *timestamppb.Timestamp {
@@ -161,6 +161,11 @@ func factoryError(r *http.Request, err error) (int, *factoryv1.FactoryError) {
 	if errors.As(err, &stale) {
 		return http.StatusConflict, &factoryv1.FactoryError{Code: factoryv1.FactoryErrorCode_FACTORY_ERROR_CODE_STALE_REVISION,
 			Message: err.Error(), CurrentRevision: stale.Current}
+	}
+	var old *domain.StaleError
+	if errors.As(err, &old) {
+		return http.StatusConflict, &factoryv1.FactoryError{Code: factoryv1.FactoryErrorCode_FACTORY_ERROR_CODE_STALE_REVISION,
+			Message: err.Error(), Field: old.Field, CurrentRevision: old.Current}
 	}
 	for _, known := range []struct {
 		err    error

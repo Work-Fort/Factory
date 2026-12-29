@@ -138,6 +138,7 @@ func (s settingsJSON) settings() (domain.Settings, error) {
 type answer struct {
 	status int
 	body   any
+	cache  string // the Cache-Control header, if not the usual
 }
 
 func list[T, J any](name string, items []T, to func(T) J) answer {
@@ -145,7 +146,7 @@ func list[T, J any](name string, items []T, to func(T) J) answer {
 	for _, v := range items {
 		out = append(out, to(v))
 	}
-	return answer{http.StatusOK, map[string]any{name: out}}
+	return answer{status: http.StatusOK, body: map[string]any{name: out}}
 }
 
 // listPage is a page of a list of the contract.
@@ -214,6 +215,9 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 				w.WriteHeader(a.status)
 				return
 			}
+			if a.cache != "" {
+				w.Header().Set("Cache-Control", a.cache)
+			}
 			writeJSON(w, a.status, a.body)
 		})
 	}
@@ -221,10 +225,11 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 	repoID := func(r *http.Request) domain.ImageRepoID { return domain.ImageRepoID(r.PathValue("id")) }
 	c := l.Control
 	l.retentionRoutes(handle)
+	l.pruningRoutes(handle)
 	l.storageRoutes(handle)
 
 	handle("GET /api/v1/instance", func(*http.Request, domain.Caller) (answer, error) {
-		return answer{http.StatusOK, map[string]any{"factory_id": l.FactoryID, "version": l.Version, "registry_service": l.Service}}, nil
+		return answer{status: http.StatusOK, body: map[string]any{"factory_id": l.FactoryID, "version": l.Version, "registry_service": l.Service}}, nil
 	})
 
 	handle("GET /api/v1/namespaces", func(r *http.Request, by domain.Caller) (answer, error) {
@@ -249,11 +254,11 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 			return answer{}, err
 		}
 		n, err := c.CreateNamespace(r.Context(), by, domain.Namespace{Slug: in.Slug, ProjectID: in.GetProjectId(), QuotaBytes: more.QuotaBytes}, in.IdempotencyKey)
-		return answer{http.StatusCreated, toNamespace(n)}, err
+		return answer{status: http.StatusCreated, body: toNamespace(n)}, err
 	})
 	handle("GET /api/v1/namespaces/{id}", func(r *http.Request, by domain.Caller) (answer, error) {
 		n, err := c.Namespace(r.Context(), by, nsID(r))
-		return answer{http.StatusOK, toNamespace(n)}, err
+		return answer{status: http.StatusOK, body: toNamespace(n)}, err
 	})
 	handle("PATCH /api/v1/namespaces/{id}", func(r *http.Request, by domain.Caller) (answer, error) {
 		in, err := read[struct {
@@ -264,7 +269,7 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 			return answer{}, err
 		}
 		n, err := c.UpdateNamespace(r.Context(), by, nsID(r), in.Slug, in.QuotaBytes)
-		return answer{http.StatusOK, toNamespace(n)}, err
+		return answer{status: http.StatusOK, body: toNamespace(n)}, err
 	})
 	handle("DELETE /api/v1/namespaces/{id}", func(r *http.Request, by domain.Caller) (answer, error) {
 		return answer{status: http.StatusNoContent}, c.DeleteNamespace(r.Context(), by, nsID(r))
@@ -289,11 +294,11 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 			return answer{}, err
 		}
 		repo, err := c.CreateRepository(r.Context(), by, domain.ImageRepository{NamespaceID: nsID(r), Name: in.Name, QuotaBytes: more.QuotaBytes}, in.IdempotencyKey)
-		return answer{http.StatusCreated, toRepository(repo)}, err
+		return answer{status: http.StatusCreated, body: toRepository(repo)}, err
 	})
 	handle("GET /api/v1/repositories/{id}", func(r *http.Request, by domain.Caller) (answer, error) {
 		repo, err := c.Repository(r.Context(), by, repoID(r))
-		return answer{http.StatusOK, toRepository(repo)}, err
+		return answer{status: http.StatusOK, body: toRepository(repo)}, err
 	})
 	handle("PATCH /api/v1/repositories/{id}", func(r *http.Request, by domain.Caller) (answer, error) {
 		in, err := read[struct {
@@ -304,14 +309,14 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 			return answer{}, err
 		}
 		repo, err := c.UpdateRepository(r.Context(), by, repoID(r), in.Name, in.QuotaBytes)
-		return answer{http.StatusOK, toRepository(repo)}, err
+		return answer{status: http.StatusOK, body: toRepository(repo)}, err
 	})
 	handle("DELETE /api/v1/repositories/{id}", func(r *http.Request, by domain.Caller) (answer, error) {
 		return answer{status: http.StatusNoContent}, c.DeleteRepository(r.Context(), by, repoID(r))
 	})
 	handle("POST /api/v1/repositories/{id}/gc", func(r *http.Request, by domain.Caller) (answer, error) {
 		out, err := c.Collect(r.Context(), by, repoID(r))
-		return answer{http.StatusOK, map[string]any{"deleted_blobs": out.Blobs, "deleted_bytes": out.Bytes}}, err
+		return answer{status: http.StatusOK, body: map[string]any{"deleted_blobs": out.Blobs, "deleted_bytes": out.Bytes}}, err
 	})
 
 	handle("GET /api/v1/grants", func(r *http.Request, by domain.Caller) (answer, error) {
@@ -344,7 +349,7 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 		}
 		g, err := c.CreateGrant(r.Context(), by, domain.Grant{Principal: p, Capability: in.Capability, NamespaceID: in.NamespaceID,
 			RepoID: in.ImageRepoID, PinPrefix: in.PinPrefix}, in.Replaces)
-		return answer{http.StatusCreated, toGrant(g)}, err
+		return answer{status: http.StatusCreated, body: toGrant(g)}, err
 	})
 	handle("DELETE /api/v1/grants/{id}", func(r *http.Request, by domain.Caller) (answer, error) {
 		return answer{status: http.StatusNoContent}, c.DeleteGrant(r.Context(), by, r.PathValue("id"))
@@ -374,7 +379,7 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 		k, key, err := c.CreateKey(r.Context(), by, in.Name, in.Personal, in.ExpiresAt)
 		out := toKey(k)
 		out.Key = key
-		return answer{http.StatusCreated, out}, err
+		return answer{status: http.StatusCreated, body: out}, err
 	})
 	handle("DELETE /api/v1/api-keys/{id}", func(r *http.Request, by domain.Caller) (answer, error) {
 		return answer{status: http.StatusNoContent}, c.DeleteKey(r.Context(), by, r.PathValue("id"))
@@ -382,7 +387,7 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 
 	handle("GET /api/v1/settings", func(r *http.Request, by domain.Caller) (answer, error) {
 		s, err := c.Settings(r.Context(), by)
-		return answer{http.StatusOK, toSettings(s)}, err
+		return answer{status: http.StatusOK, body: toSettings(s)}, err
 	})
 	// A setting that is left out stays as it is.
 	handle("PATCH /api/v1/settings", func(r *http.Request, by domain.Caller) (answer, error) {
@@ -397,6 +402,6 @@ func (l *listener) controlRoutes(mux *http.ServeMux) {
 			}
 			return in.settings()
 		})
-		return answer{http.StatusOK, toSettings(s)}, err
+		return answer{status: http.StatusOK, body: toSettings(s)}, err
 	})
 }

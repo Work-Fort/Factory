@@ -97,7 +97,7 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 		return err
 	}
 	stores := app.Stores{Repos: store, Settings: store, Uploads: store, Blobs: store, Manifests: store, Removals: store, Trash: store,
-		Queue: store, Staging: files, Local: files}
+		Queue: store, Retention: store, Staging: files, Local: files}
 	if cfg.S3.Endpoint != "" {
 		objects, err := objectStorage(cfg.S3, files)
 		if err != nil {

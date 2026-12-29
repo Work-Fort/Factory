@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The address of what is shown: only the view and what is chosen in it.
 
-export const REPOSITORY_TABS = ['images', 'pins', 'policy'] as const;
+export const REPOSITORY_TABS = ['images', 'pins', 'policy', 'storage'] as const;
 export type RepositoryTab = (typeof REPOSITORY_TABS)[number];
 
 export type Place =

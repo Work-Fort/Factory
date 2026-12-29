@@ -67,14 +67,19 @@ type vectors struct {
 	}
 }
 
-// contractVectors reads the vectors of the version of Proto in go.mod.
-func contractVectors(t *testing.T) (v vectors) {
+// readVectors reads vectors of the version of Proto in go.mod.
+func readVectors(t *testing.T, name string, v any) {
 	t.Helper()
 	dir, err := exec.CommandContext(t.Context(), "go", "list", "-m", "-f", "{{.Dir}}", "github.com/Work-Fort/Proto").Output()
 	must(t, err)
-	raw, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "contract-tests", "factory_registry.json"))
+	raw, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "contract-tests", name))
 	must(t, err)
-	must(t, json.Unmarshal(raw, &v))
+	must(t, json.Unmarshal(raw, v))
+}
+
+func contractVectors(t *testing.T) (v vectors) {
+	t.Helper()
+	readVectors(t, "factory_registry.json", &v)
 	if len(v.Requests) == 0 || len(v.PinSequences) == 0 || len(v.GC.Repositories) == 0 || len(v.Discovery.Sequences) == 0 {
 		t.Fatal("vectors are missing")
 	}
@@ -85,14 +90,23 @@ func contractVectors(t *testing.T) (v vectors) {
 // garbage collection.
 func (f *factory) age() {
 	f.Helper()
+	f.sql(`UPDATE manifests SET touched_at = 1`, `UPDATE blobs SET pushed_at = 1`)
+}
+
+// sql changes the database behind the daemon's back.
+func (f *factory) sql(queries ...string) {
+	f.Helper()
 	driver := "sqlite"
-	if sqlstore.IsPostgres(f.cfg.DB) {
+	dsn := f.cfg.DB
+	if sqlstore.IsPostgres(dsn) {
 		driver = "pgx"
+	} else {
+		dsn = "file:" + dsn + "?_pragma=busy_timeout(5000)"
 	}
-	db, err := sql.Open(driver, f.cfg.DB)
+	db, err := sql.Open(driver, dsn)
 	must(f.T, err)
 	defer db.Close() //nolint:errcheck // test cleanup
-	for _, q := range []string{`UPDATE manifests SET touched_at = 1`, `UPDATE blobs SET pushed_at = 1`} {
+	for _, q := range queries {
 		_, err := db.ExecContext(f.Context(), q)
 		must(f.T, err)
 	}
@@ -114,7 +128,10 @@ func (f *factory) call(secret, method, path string, body []byte, out proto.Messa
 		if err := protojson.Unmarshal(res.body, e); err != nil || e.Message == "" {
 			f.Fatalf("%s %s: %d with no FactoryError: %s", method, path, res.code, res.body)
 		}
-		if (e.Field != "") != (res.code == 400) || (e.CurrentRevision > 0) != (e.Code == factoryv1.FactoryErrorCode_FACTORY_ERROR_CODE_STALE_REVISION) {
+		// What is stale about retention is named, and a preview has no revision.
+		isStale := e.Code == factoryv1.FactoryErrorCode_FACTORY_ERROR_CODE_STALE_REVISION
+		preview := e.Field == "preview_token" || e.Field == "page_token"
+		if ((e.Field != "") != (res.code == 400) && !isStale) || (e.CurrentRevision > 0) != (isStale && !preview) {
 			f.Errorf("%s %s: %s", method, path, res.body)
 		}
 		return res.code, e

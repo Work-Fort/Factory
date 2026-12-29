@@ -12,6 +12,9 @@
 //	salt       32 bytes  random, new for each encryption
 //	chunks               AES-256-GCM: the ciphertext and a tag of 16 bytes
 //
+// Version 1 writes chunk_exp 18, chunks of 256 KiB, and reads 12 to 22, 4 KiB to
+// 4 MiB. A blob has at most 1 << 32 chunks: 1 PiB in what is written now.
+//
 // Each blob has a key of its own: HKDF-SHA256 of the KEK, with the salt, and with
 // an info that names the blob and where it belongs. info is a list of strings,
 // each after its length as a big-endian uint32: "workfort.factory.blob.v1", the

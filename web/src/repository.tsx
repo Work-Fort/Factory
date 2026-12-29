@@ -7,6 +7,7 @@ import { bytes, moment, shortDigest, UNKNOWN } from './format';
 import { Link, NavContext } from './nav';
 import { createQuery } from './query';
 import { EditDialog, used } from './registry';
+import { StorageTab } from './retention';
 import type { RepositoryTab } from './route';
 import { ActionDialog, Button, Choice, createList, createRefusals, DeleteDialog, ListTable, Notice, problem, Text, Trouble, Who } from './ui';
 
@@ -64,6 +65,7 @@ export function RepositoryView(props: { client: Client; id: string; tab: Reposit
             <void-tabs-trigger value="images">Images</void-tabs-trigger>
             <void-tabs-trigger value="pins">Pins</void-tabs-trigger>
             <void-tabs-trigger value="policy">Immutable tags</void-tabs-trigger>
+            <void-tabs-trigger value="storage">Storage</void-tabs-trigger>
           </void-tabs-list>
           <void-tabs-content value="images">
             <Show when={props.tab === 'images'}>
@@ -78,6 +80,11 @@ export function RepositoryView(props: { client: Client; id: string; tab: Reposit
           <void-tabs-content value="policy">
             <Show when={props.tab === 'policy'}>
               <Policy client={props.client} id={props.id} />
+            </Show>
+          </void-tabs-content>
+          <void-tabs-content value="storage">
+            <Show when={props.tab === 'storage'}>
+              <StorageTab client={props.client} id={props.id} />
             </Show>
           </void-tabs-content>
         </void-tabs>

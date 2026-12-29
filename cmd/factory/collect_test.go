@@ -47,7 +47,7 @@ func TestCollectAndTidy(t *testing.T) {
 	tokens, err := registryjwt.New(db.FactoryID(), key, time.Now)
 	must(t, err)
 	auth := app.NewAuthorizer(db, nil)
-	registry := app.NewRegistry(app.Stores{Repos: db, Settings: db, Uploads: db, Blobs: db, Manifests: db, Removals: db, Trash: db,
+	registry := app.NewRegistry(app.Stores{Retention: db, Repos: db, Settings: db, Uploads: db, Blobs: db, Manifests: db, Removals: db, Trash: db,
 		Queue: db, Staging: disk, Local: content}, auth, tokens, now)
 	control := app.NewControl(app.ControlStores{Namespaces: db, Repositories: db, Grants: db, Keys: db, Settings: db}, auth, registry, now, nil)
 

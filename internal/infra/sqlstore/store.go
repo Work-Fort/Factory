@@ -65,6 +65,7 @@ var (
 	_ domain.ManifestStore      = (*Store)(nil)
 	_ domain.PinStore           = (*Store)(nil)
 	_ domain.TagPolicyStore     = (*Store)(nil)
+	_ domain.RetentionStore     = (*Store)(nil)
 	_ domain.ImageStore         = (*Store)(nil)
 	_ domain.GarbageStore       = (*Store)(nil)
 	_ domain.ReplicationStore   = (*Store)(nil)
