@@ -510,7 +510,7 @@ describe('old tags', () => {
     storage = { ...storage, estimated_reclaimable_bytes: '0' };
     unmount(el);
     await openTab();
-    expect(rows().at(-1)).toBe('Freed if the saved rule ran now0 B');
+    expect(rows().at(-1)).toBe('Freed by the saved rule, after a clean-up0 B');
   });
 
   it('says what a rule keeps while it is edited', async () => {
@@ -566,10 +566,10 @@ describe('old tags', () => {
 
   it('are previewed with the saved rule, page by page, and deleted once', async () => {
     custom({ keep_last_tags: 1 });
+    const all = { ...twoTags, total_tags: '30', preview_token: 'p' };
+    const tags = Array.from({ length: 30 }, (_, i) => ({ tag: `t${i}`, digest: digest('b'), updated_at: '2026-01-01T00:00:00Z' }));
     previews = (body) =>
-      body.page_token
-        ? { ...twoTags, manifests: [{ digest: digest('b'), size_bytes: '500' }], preview_token: 'p' }
-        : { ...twoTags, tags: ['one', 'two'].map((tag) => ({ tag, digest: digest('b'), updated_at: '2026-01-01T00:00:00Z' })), next_page_token: 'n', preview_token: 'p' };
+      body.page_token ? { ...all, tags: tags.slice(27), manifests: [{ digest: digest('b'), size_bytes: '500' }] } : { ...all, tags: tags.slice(0, 27), next_page_token: 'n' };
     await openTab();
     await enter('Newest tags to keep', 3);
     expect(button('Preview').disabled).toBe(true);
@@ -577,16 +577,23 @@ describe('old tags', () => {
     await press('Discard changes');
     expect(button('Preview').disabled).toBe(false);
     await press('Preview');
-    expect(changes()).toEqual([['POST', '/repositories/img_1/retention/preview', { page_size: 25 }]]);
-    expect(text()).toContain('2 tags and 1 manifest to delete');
+    expect(changes()).toEqual([['POST', '/repositories/img_1/retention/preview', { page_size: 200 }]]);
+    expect(text()).toContain('30 tags and 1 manifest to delete');
     const names = () => [...el.querySelectorAll('tbody tr')].map((r) => r.querySelector('td')!.textContent);
-    expect(names()).toEqual(['one', 'two']);
-    await send(el.querySelector('void-pagination')!, 'void-change', { value: 2 });
-    expect(changes().at(-1)![2]).toEqual({ page_token: 'n', page_size: 25 });
-    expect(names()).toEqual(['Manifest']);
-    await send(el.querySelector('void-pagination')!, 'void-change', { value: 1 });
-    expect(names()).toEqual(['one', 'two']);
-    expect(changes().length).toBe(2); // the first page isn't another preview
+    expect(names().length).toBe(25);
+    expect(text()).toContain('1–25 of 30');
+    expect(button('Previous').disabled).toBe(true);
+    await press('Next');
+    expect(changes().at(-1)![2]).toEqual({ page_token: 'n', page_size: 200 });
+    expect(names()).toEqual(['t25', 't26', 't27', 't28', 't29']);
+    expect(text()).toContain('26–30 of 30');
+    expect(button('Next').disabled).toBe(true);
+    await press('Previous');
+    expect(names()[0]).toBe('t0');
+    await send(el.querySelector('void-segmented-control')!, 'void-change', { value: 'manifests' });
+    expect(names()).toEqual(['sha256:bbbbbbbbbbbb…']);
+    expect(text()).toContain('500 B');
+    expect(changes().length).toBe(2); // the rest was there
 
     await press('Delete tags');
     let tries = 0;
@@ -627,7 +634,7 @@ describe('old tags', () => {
     await enter('Newest tags to keep', 5);
     await send(button('Save default').closest('form')!, 'submit');
     expect(changes()).toEqual([]);
-    expect(dialogText()).toContain('every repository that uses the Fort default');
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toContain('every repository that uses the Fort default');
     await submit();
     expect(changes()).toEqual([['PUT', '/retention-policy', { rule: { enabled: true, keep_last_tags: 5, max_age_days: 0 }, expected_revision: '3' }]]);
   });

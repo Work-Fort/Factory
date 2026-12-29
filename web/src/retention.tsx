@@ -6,9 +6,11 @@ import {
   type FortRetentionPolicy,
   type PreviewRetentionResponse,
   type RepositoryStorage,
+  type RetentionManifestCandidate,
   type RetentionPolicy,
   RetentionPolicySource,
   type RetentionRule,
+  type RetentionTagCandidate,
 } from '@workfort/proto';
 import type { JSX } from '@solidjs/web';
 import { createSignal, For, Show } from 'solid-js';
@@ -20,6 +22,11 @@ import { ActionDialog, Button, Notice, PAGE_SIZE, problem, Trouble, type Color }
 
 const MAX_TAGS = 2 ** 31 - 1;
 const MAX_DAYS = 36_500;
+/** How much of a preview is asked for at a time, the most that the service sends. */
+const FETCH = 200;
+
+type Kind = 'tags' | 'manifests';
+type Item = RetentionTagCandidate | RetentionManifestCandidate;
 
 /** A rule as it is edited: null is a field left blank, which sets no limit. */
 interface Draft {
@@ -61,8 +68,8 @@ const valid = (d: Draft) => !wrong.keep(d) && !wrong.days(d) && (!d.enabled || l
 
 function RuleFields(props: { draft: Draft; onChange: (change: Partial<Draft>) => void }) {
   const limits = [
-    { key: 'keep', label: 'Newest tags to keep', caption: 'Blank for no limit.', max: MAX_TAGS },
-    { key: 'days', label: 'Days to keep a tag', caption: 'Counted from when the tag last changed. Blank for no limit.', max: MAX_DAYS },
+    { key: 'keep', label: 'Newest tags to keep', caption: 'Blank to go by age only.', max: MAX_TAGS },
+    { key: 'days', label: 'Days to keep a tag', caption: 'Counted from when the tag last changed. Blank to go by number only.', max: MAX_DAYS },
   ] as const;
   return (
     <>
@@ -70,7 +77,7 @@ function RuleFields(props: { draft: Draft; onChange: (change: Partial<Draft>) =>
         <void-row>
           <void-row-text>
             <span>Delete old tags automatically</span>
-            <span data-void-type="caption">Pinned images and immutable tags are always kept.</span>
+            <span data-void-type="caption">Pinned images and immutable tags are always kept. Space is only freed when someone runs a clean-up.</span>
           </void-row-text>
           <void-switch
             aria-label="Delete old tags automatically"
@@ -138,7 +145,7 @@ function DeleteTagsDialog(props: { preview: PreviewRetentionResponse; saving?: b
         </p>
       </Show>
       <Show when={any()}>
-        <p>Deleted tags and manifests can't be restored. This can't be undone.</p>
+        <p>This can't be undone. Space is freed at the next clean-up.</p>
       </Show>
     </ActionDialog>
   );
@@ -221,7 +228,7 @@ function Breakdown(props: { storage: RepositoryStorage }) {
       { name: 'Kept by immutable tags', size: s.immutableTagBytes },
       { name: 'Not kept by a pin or an immutable tag', size: s.unpinnedBytes },
       { name: 'Not part of any image', size: s.unreferencedBytes },
-      { name: 'Freed if the saved rule ran now', size: s.estimatedReclaimableBytes },
+      { name: 'Freed by the saved rule, after a clean-up', size: s.estimatedReclaimableBytes },
     ].filter((r) => r.size !== undefined);
   };
   return (
@@ -236,7 +243,7 @@ function Breakdown(props: { storage: RepositoryStorage }) {
             {(r) => (
               <div>
                 <dt>{r.name}</dt>
-                <dd>{bytes(r.size!)}</dd>
+                <dd style={{ 'white-space': 'nowrap' }}>{bytes(r.size!)}</dd>
               </div>
             )}
           </For>
@@ -291,7 +298,7 @@ function RepositoryRetention(props: {
     <>
       <void-section-head>
         <h3>Old tags</h3>
-        <p>Deletes tags that are past the limits, and images that no tag or pin leads to.</p>
+        <p>Which tags to delete, and which to keep.</p>
       </void-section-head>
       <form onSubmit={save}>
         <void-stack gap="stack">
@@ -348,7 +355,8 @@ function Preview(props: {
   deleted: (result: ApplyRetentionResponse) => void;
 }) {
   const [pages, setPages] = createSignal<PreviewRetentionResponse[]>([]);
-  const [page, setPage] = createSignal(1);
+  const [kind, setKind] = createSignal<Kind>('tags');
+  const [start, setStart] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [asking, setAsking] = createSignal(false);
@@ -374,23 +382,28 @@ function Preview(props: {
     ask(async () => {
       props.started();
       setPages([]);
-      const first = await props.client.previewRetention(props.id, { size: PAGE_SIZE });
+      const first = await props.client.previewRetention(props.id, { size: FETCH });
       key = crypto.randomUUID();
-      setPage(1);
+      setKind(first.totalTags > 0n ? 'tags' : 'manifests');
+      setStart(0);
       setPages([first]);
     });
-  const go = (to: number) =>
+  const items = (k: Kind) => pages().flatMap((p): Item[] => (k === 'tags' ? p.tags : p.manifests));
+  const total = (k: Kind) => Number((k === 'tags' ? pages()[0]?.totalTags : pages()[0]?.totalManifests) ?? 0n);
+  /** Shows a part of a list. The service sends all tags first, so what comes before it is asked for too. */
+  const go = (k: Kind, from: number) =>
     ask(async () => {
-      const seen = pages();
-      if (to > seen.length) {
-        const token = seen.at(-1)!.nextPageToken;
-        if (!token) return;
-        const more = await props.client.previewRetention(props.id, { size: PAGE_SIZE, token });
-        setPages([...seen, more]);
-        setPage(seen.length + 1);
-      } else {
-        setPage(to);
+      let all = pages();
+      const need = Math.min(from + PAGE_SIZE, total(k));
+      const have = () => all.reduce((n, p) => n + (k === 'tags' ? p.tags : p.manifests).length, 0);
+      while (have() < need) {
+        const token = all.at(-1)!.nextPageToken;
+        if (!token) break;
+        all = [...all, await props.client.previewRetention(props.id, { size: FETCH, token })];
       }
+      setPages(all);
+      setKind(k);
+      setStart(from);
     });
   const remove = async () => {
     try {
@@ -402,7 +415,7 @@ function Preview(props: {
       throw err;
     }
   };
-  const known = () => pages().length + (pages().at(-1)?.nextPageToken ? 1 : 0);
+  const rows = () => items(kind()).slice(start(), start() + PAGE_SIZE);
   return (
     <>
       <void-section-head>
@@ -443,56 +456,60 @@ function Preview(props: {
                 </Button>
               </void-actions>
             </void-section-head>
-            <void-table hoverable stack="" scrollable aria-label="To delete">
+            <Show when={first.totalTags > 0n && first.totalManifests > 0n}>
+              <void-segmented-control
+                aria-label="What to list"
+                prop:value={kind()}
+                ref={on<{ value: string }>('void-change', (d) => {
+                  if (d.value !== kind()) void go(d.value as Kind, 0);
+                })}
+              >
+                <void-segmented-control-item value="tags">Tags ({count(first.totalTags)})</void-segmented-control-item>
+                <void-segmented-control-item value="manifests">Manifests ({count(first.totalManifests)})</void-segmented-control-item>
+              </void-segmented-control>
+            </Show>
+            <void-table hoverable stack="" scrollable aria-label={`${kind() === 'tags' ? 'Tags' : 'Manifests'} to delete`}>
               <table>
                 <thead>
                   <tr>
-                    <th data-stack="title">Name</th>
-                    <th>Digest</th>
-                    <th>Last change or size</th>
+                    <Show when={kind() === 'tags'}>
+                      <th data-stack="title">Tag</th>
+                    </Show>
+                    <th data-stack={kind() === 'tags' ? undefined : 'title'}>Digest</th>
+                    <th>{kind() === 'tags' ? 'Last change' : 'Size'}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <For each={pages()[page() - 1]?.tags ?? []}>
-                    {(t) => (
+                  <For each={rows()}>
+                    {(r) => (
                       <tr>
-                        <td>{t.tag}</td>
+                        <Show when={'tag' in r}>
+                          <td>{(r as RetentionTagCandidate).tag}</td>
+                        </Show>
                         <td>
-                          <span data-void-type="code" title={t.digest}>
-                            {shortDigest(t.digest)}
+                          <span data-void-type="code" title={r.digest}>
+                            {shortDigest(r.digest)}
                           </span>
                         </td>
-                        <td>{moment(t.updatedAt)}</td>
-                      </tr>
-                    )}
-                  </For>
-                  <For each={pages()[page() - 1]?.manifests ?? []}>
-                    {(m) => (
-                      <tr>
-                        <td>
-                          <void-badge size="sm" variant="outline">
-                            Manifest
-                          </void-badge>
-                        </td>
-                        <td>
-                          <span data-void-type="code" title={m.digest}>
-                            {shortDigest(m.digest)}
-                          </span>
-                        </td>
-                        <td>{bytes(m.sizeBytes)}</td>
+                        <td>{'tag' in r ? moment(r.updatedAt) : bytes(r.sizeBytes)}</td>
                       </tr>
                     )}
                   </For>
                 </tbody>
               </table>
             </void-table>
-            <Show when={known() > 1}>
-              <void-pagination
-                aria-label="Pages of what to delete"
-                total={known()}
-                prop:value={page()}
-                ref={on<{ value: number }>('void-change', (d) => void go(d.value))}
-              />
+            <Show when={total(kind()) > PAGE_SIZE}>
+              <void-actions>
+                <span role="status">
+                  {count(start() + 1)}–{count(start() + rows().length)} of {count(total(kind()))}
+                </span>
+                <Button size="sm" disabled={busy() || start() === 0} onPress={() => go(kind(), Math.max(0, start() - PAGE_SIZE))}>
+                  Previous
+                </Button>
+                <Button size="sm" disabled={busy() || start() + PAGE_SIZE >= total(kind())} onPress={() => go(kind(), start() + PAGE_SIZE)}>
+                  Next
+                </Button>
+              </void-actions>
             </Show>
           </Show>
         )}
@@ -567,13 +584,13 @@ function FortForm(props: { client: Client; now: FortRetentionPolicy; changed: ()
         </void-stack>
       </form>
       <Show when={asking()}>
-        <ActionDialog title="Delete old tags in all these repositories?" action="Delete old tags" color="error" run={put} onClose={() => setAsking(false)}>
+        <ActionDialog title="Delete old tags in every repository that uses the Fort default?" action="Delete old tags" color="error" run={put} onClose={() => setAsking(false)}>
           <p>{sentence(draft())} Pinned images and immutable tags stay.</p>
           <p>
-            This applies to every repository that uses the Fort default. Older tags there are deleted within minutes, and later ones without asking again. To see
+            Older tags are deleted within minutes, and later ones without asking again. To see
             which ones first, save the default with automatic deletion off, and preview it in a repository's Storage tab.
           </p>
-          <p>Deleted tags and manifests can't be restored. This can't be undone.</p>
+          <p>This can't be undone. Space is freed at the next clean-up.</p>
         </ActionDialog>
       </Show>
     </>
