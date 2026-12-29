@@ -550,7 +550,7 @@ describe('old tags', () => {
     expect(button('Delete 2 tags', dialog()!).getAttribute('color')).toBe('error');
     await submit();
     expect(changes().at(-1)).toEqual(['PUT', '/repositories/img_1/retention-policy', { source: 'RETENTION_POLICY_SOURCE_CUSTOM', rule, expected_revision: '1' }]);
-    expect(text()).toContain('Rule saved Old tags will delete automatically.');
+    expect(text()).toContain('Rule savedOld tags will delete automatically.');
     expect(dialog()).toBe(null);
   });
 
