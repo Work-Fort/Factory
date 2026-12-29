@@ -77,7 +77,7 @@ function RuleFields(props: { draft: Draft; onChange: (change: Partial<Draft>) =>
         <void-row>
           <void-row-text>
             <span>Delete old tags automatically</span>
-            <span data-void-type="caption">Pinned images and immutable tags are always kept. Space is only freed when someone runs a clean-up.</span>
+            <span data-void-type="caption">Pinned images and immutable tags are always kept. Deleting tags frees manifest space right away; unused layers wait for a clean-up.</span>
           </void-row-text>
           <void-switch
             aria-label="Delete old tags automatically"
@@ -145,7 +145,7 @@ function DeleteTagsDialog(props: { preview: PreviewRetentionResponse; saving?: b
         </p>
       </Show>
       <Show when={any()}>
-        <p>This can't be undone. Space is freed at the next clean-up.</p>
+        <p>This can't be undone. Unused layers are freed at the next clean-up.</p>
       </Show>
     </ActionDialog>
   );
@@ -590,7 +590,7 @@ function FortForm(props: { client: Client; now: FortRetentionPolicy; changed: ()
             Older tags are deleted within minutes, and later ones without asking again. To see
             which ones first, save the default with automatic deletion off, and preview it in a repository's Storage tab.
           </p>
-          <p>This can't be undone. Space is freed at the next clean-up.</p>
+          <p>This can't be undone. Unused layers are freed at the next clean-up.</p>
         </ActionDialog>
       </Show>
     </>
