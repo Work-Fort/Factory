@@ -33,6 +33,7 @@ func TestUI(t *testing.T) {
 		{files, "/ui/health", 200, `"ui_hash":"` + uiHash(files) + `"`, "no-store"},
 		{files, "/ui/health", 200, `"name":"factory","label":"Factory","route":"/factory"`, "no-store"},
 		{files, "/ui/health", 200, `"display":"nav"`, "no-store"},
+		{files, "/ui/health", 200, `"icon":"package"`, "no-store"},
 		{files, "/ui/health", 200, `"ui":true`, "no-store"},
 		{nil, "/ui/health", 267, `"ui":false`, "no-store"},
 		{files, "/ui/remoteEntry.js", 200, "1", "no-cache"},

@@ -125,7 +125,7 @@ func TestEmbeddedUI(t *testing.T) {
 	cfg, i := configFor(t, filepath.Join(t.TempDir(), "factory.db"))
 	f := start(t, cfg, i)
 	m := f.want(f.v2("GET", "/ui/health", "", nil, nil), 200).json(t)
-	if hash, _ := m["ui_hash"].(string); m["ui"] != true || len(hash) != 16 || m["name"] != "factory" || m["route"] != "/factory" || m["display"] != "nav" {
+	if hash, _ := m["ui_hash"].(string); m["ui"] != true || len(hash) != 16 || m["name"] != "factory" || m["route"] != "/factory" || m["display"] != "nav" || m["icon"] != "package" {
 		t.Errorf("manifest: %v", m)
 	}
 	entry := f.want(f.v2("GET", "/ui/remoteEntry.js", "", nil, nil), 200)
