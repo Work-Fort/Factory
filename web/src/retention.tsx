@@ -47,29 +47,29 @@ const limited = (d: Draft) => !!d.keep || !!d.days;
 /** What a rule keeps, as a sentence. */
 export function sentence(d: { keep: number | null; days: number | null }): string {
   const newest = d.keep === 1 ? 'the newest tag' : `the ${count(d.keep ?? 0)} newest tags`;
-  const young = `younger than ${plural(d.days ?? 0, 'day')}`;
-  if (d.keep && d.days) return `Keeps ${newest}, and any tag ${young}.`;
+  const young = `under ${plural(d.days ?? 0, 'day')} old`;
+  if (d.keep && d.days) return `Keeps ${newest} and any tag ${young}.`;
   if (d.keep) return `Keeps ${newest}.`;
-  if (d.days) return `Keeps any tag ${young}. If there is none, no tag is left except immutable ones.`;
-  return 'Keeps every tag, because no limit is set.';
+  if (d.days) return `Keeps tags ${young}. Can remove all unpinned tags.`;
+  return 'No limit set. All tags stay.';
 }
 
 const effect = (d: Draft) =>
-  `${sentence(d)} ${d.enabled && limited(d) ? 'Older ones are deleted automatically.' : 'Nothing is deleted automatically.'}`;
+  `${sentence(d)} ${d.enabled && limited(d) ? 'Older tags delete automatically.' : 'Auto-delete is off.'}`;
 
 const wrong = {
-  keep: (d: Draft) => (d.keep === null || (Number.isInteger(d.keep) && d.keep >= 0 && d.keep <= MAX_TAGS) ? '' : 'Enter a whole number, or leave it blank.'),
+  keep: (d: Draft) => (d.keep === null || (Number.isInteger(d.keep) && d.keep >= 0 && d.keep <= MAX_TAGS) ? '' : 'Enter a whole number or leave blank.'),
   days: (d: Draft) =>
     d.days === null || (Number.isInteger(d.days) && d.days >= 0 && d.days <= MAX_DAYS)
       ? ''
-      : `Enter a whole number up to ${count(MAX_DAYS)}, or leave it blank.`,
+      : `Enter a whole number up to ${count(MAX_DAYS)} or leave blank.`,
 };
 const valid = (d: Draft) => !wrong.keep(d) && !wrong.days(d) && (!d.enabled || limited(d));
 
 function RuleFields(props: { draft: Draft; onChange: (change: Partial<Draft>) => void }) {
   const limits = [
-    { key: 'keep', label: 'Newest tags to keep', caption: 'Blank to go by age only.', max: MAX_TAGS },
-    { key: 'days', label: 'Days to keep a tag', caption: 'Counted from when the tag last changed. Blank to go by number only.', max: MAX_DAYS },
+    { key: 'keep', label: 'Newest tags to keep', caption: 'Leave blank to use age only.', max: MAX_TAGS },
+    { key: 'days', label: 'Days to keep a tag', caption: 'Leave blank to use count only.', max: MAX_DAYS },
   ] as const;
   return (
     <>
@@ -77,7 +77,7 @@ function RuleFields(props: { draft: Draft; onChange: (change: Partial<Draft>) =>
         <void-row>
           <void-row-text>
             <span>Delete old tags automatically</span>
-            <span data-void-type="caption">Pinned images and immutable tags are always kept. Deleting tags frees manifest space right away; unused layers wait for a clean-up.</span>
+            <span data-void-type="caption">Pins and immutable tags stay. Layers clear on clean-up.</span>
           </void-row-text>
           <void-switch
             aria-label="Delete old tags automatically"
@@ -113,7 +113,7 @@ function RuleFields(props: { draft: Draft; onChange: (change: Partial<Draft>) =>
       <p role="status">{effect(props.draft)}</p>
       <Show when={props.draft.enabled && !limited(props.draft)}>
         <Notice color="warning" title="Set a limit first">
-          Enter how many tags to keep, for how many days, or both.
+          Enter a tag count, a day limit, or both.
         </Notice>
       </Show>
     </>
@@ -130,22 +130,21 @@ function DeleteTagsDialog(props: { preview: PreviewRetentionResponse; saving?: b
   const any = () => some(p());
   return (
     <ActionDialog
-      title={any() ? `Delete ${found(p())}?` : 'Delete old tags automatically?'}
+      title={any() ? `Delete ${found(p())}?` : 'Turn on auto-delete?'}
       action={any() ? `Delete ${p().totalTags > 0n ? plural(p().totalTags, 'tag') : plural(p().totalManifests, 'manifest')}` : 'Turn on'}
       color={any() ? 'error' : 'default'}
       run={props.run}
       onClose={props.onClose}
     >
-      <p>{sentence(toDraft(p().effectiveRule))} Pinned images and immutable tags stay.</p>
-      <Show when={props.saving}>
+      <p>{sentence(toDraft(p().effectiveRule))} Pins and immutable tags stay.</p>
+      <Show when={props.saving || any()}>
         <p>
-          {any()
-            ? 'This saves the rule. These are deleted within minutes, and so is whatever gets too old later, without asking again.'
-            : 'Nothing is old enough yet. Whatever gets too old later is deleted without asking again.'}
+          {!props.saving
+            ? "This can't be undone. Unused layers clear on clean-up."
+            : any()
+              ? "Saves the rule and deletes matching tags automatically. This can't be undone."
+              : 'Nothing matches yet. Older tags will delete automatically later.'}
         </p>
-      </Show>
-      <Show when={any()}>
-        <p>This can't be undone. Unused layers are freed at the next clean-up.</p>
       </Show>
     </ActionDialog>
   );
@@ -186,7 +185,7 @@ export function StorageTab(props: { client: Client; id: string }) {
             policy={policy}
             started={() => setDone(undefined)}
             saved={(on) => {
-              setDone({ color: 'success', title: 'The rule was saved', text: on ? 'Old tags are deleted within minutes.' : 'Nothing is deleted automatically.' });
+              setDone({ color: 'success', title: 'Rule saved', text: on ? 'Old tags will delete automatically.' : 'Auto-delete is off.' });
               reload();
             }}
             deleted={(r) => {
@@ -208,11 +207,11 @@ function Deleted(props: { result: ApplyRetentionResponse }) {
   const r = props.result;
   const skipped = (total: bigint, names: string[], one: string) =>
     total > 0n
-      ? ` Skipped ${plural(total, one)}, gone already or still needed: ${names.join(', ')}${total > BigInt(names.length) ? ' and more' : ''}.`
+      ? ` Skipped ${plural(total, one)} already gone: ${names.join(', ')}${total > BigInt(names.length) ? ' and more' : ''}.`
       : '';
   return (
     <>
-      The manifests took {bytes(r.deletedManifestBytes)}. Layers that nothing uses any more are deleted by a clean-up.
+      Freed {bytes(r.deletedManifestBytes)} of manifests. Unused layers clear on clean-up.
       {skipped(r.skippedTagsTotal, r.skippedTags, 'tag')}
       {skipped(r.skippedManifestsTotal, r.skippedManifests.map(shortDigest), 'manifest')}
     </>
@@ -223,19 +222,19 @@ function Breakdown(props: { storage: RepositoryStorage }) {
   const rows = () => {
     const s = props.storage;
     return [
-      { name: 'Stored in this repository', size: s.liveBytes },
-      { name: 'Kept by pins', size: s.pinnedBytes },
-      { name: 'Kept by immutable tags', size: s.immutableTagBytes },
-      { name: 'Not kept by a pin or an immutable tag', size: s.unpinnedBytes },
-      { name: 'Not part of any image', size: s.unreferencedBytes },
-      { name: 'Freed by saved rule, after clean-up', size: s.estimatedReclaimableBytes },
+      { name: 'Total stored', size: s.liveBytes },
+      { name: 'Pinned', size: s.pinnedBytes },
+      { name: 'Immutable tags', size: s.immutableTagBytes },
+      { name: 'Unpinned', size: s.unpinnedBytes },
+      { name: 'Unused', size: s.unreferencedBytes },
+      { name: 'Reclaimable after clean-up', size: s.estimatedReclaimableBytes },
     ].filter((r) => r.size !== undefined);
   };
   return (
     <>
       <void-section-head>
-        <h3>What takes up space</h3>
-        <p>Images share layers, so one layer can count in more than one row. For the same reason, deleting tags may free 0 bytes.</p>
+        <h3>Storage breakdown</h3>
+        <p>Shared layers can count in more than one row.</p>
       </void-section-head>
       <void-description-list>
         <dl>
@@ -298,7 +297,7 @@ function RepositoryRetention(props: {
     <>
       <void-section-head>
         <h3>Old tags</h3>
-        <p>Which tags to delete, and which to keep.</p>
+        <p>Choose which tags to keep.</p>
       </void-section-head>
       <form onSubmit={save}>
         <void-stack gap="stack">
@@ -362,8 +361,8 @@ function Preview(props: {
   const [asking, setAsking] = createSignal(false);
   let key = '';
   const blocked = () => {
-    if (props.changed) return 'Save or discard your changes first: a preview uses the saved rule.';
-    if (!props.limited) return 'The saved rule has no limit, so there is nothing to preview.';
+    if (props.changed) return 'Save or discard your changes before previewing.';
+    if (!props.limited) return 'Set a limit first to preview.';
     return '';
   };
   const ask = async (run: () => Promise<void>) => {
@@ -373,7 +372,7 @@ function Preview(props: {
     try {
       await run();
     } catch (err) {
-      setError(err instanceof APIError && err.stale ? 'This preview is out of date. Make a new one.' : problem(err));
+      setError(err instanceof APIError && err.stale ? 'Preview expired. Run Preview again.' : problem(err));
     } finally {
       setBusy(false);
     }
@@ -410,7 +409,7 @@ function Preview(props: {
       props.deleted(await props.client.applyRetention(props.id, pages()[0]!.previewToken, key));
     } catch (err) {
       if (err instanceof APIError && err.stale) {
-        throw new Error('Something changed since the preview, so nothing was deleted. Close this and preview again.');
+        throw new Error('Things changed since your preview. Close this and run Preview again.');
       }
       throw err;
     }
@@ -420,7 +419,7 @@ function Preview(props: {
     <>
       <void-section-head>
         <h3>Delete now</h3>
-        <p>{blocked() || 'Shows what the saved rule would delete. Nothing is deleted until you confirm it.'}</p>
+        <p>{blocked() || 'Preview what the saved rule would delete.'}</p>
         <void-actions>
           <Button size="sm" disabled={busy() || blocked() !== ''} onPress={look}>
             {busy() ? 'Looking…' : 'Preview'}
@@ -439,7 +438,7 @@ function Preview(props: {
             fallback={
               <void-empty bordered size="sm">
                 <h3>Nothing to delete</h3>
-                <p>No tag is past the limits, and every other image is in use or was pushed recently.</p>
+                <p>No tags or manifests match the saved rule.</p>
               </void-empty>
             }
           >
@@ -447,8 +446,8 @@ function Preview(props: {
               <h4>{found(first)} to delete</h4>
               <p>
                 {first.estimatedReclaimableBytes === undefined
-                  ? 'May free 0 bytes, if other images share the layers.'
-                  : `Frees about ${bytes(first.estimatedReclaimableBytes)} after the next clean-up.`}
+                  ? 'Shared layers may stay in use.'
+                  : `Frees about ${bytes(first.estimatedReclaimableBytes)} after clean-up.`}
               </p>
               <void-actions>
                 <Button size="sm" color="error" onPress={() => setAsking(true)}>
@@ -531,7 +530,7 @@ export function FortRetention(props: { client: Client }) {
     <void-section>
       <void-section-head>
         <h2>Old tags</h2>
-        <p>The default for every repository that has no rule of its own.</p>
+        <p>Default rule for repositories without their own.</p>
       </void-section-head>
       <Trouble answer={answer()} reload={reload} />
       <Show when={answer().data} keyed>
@@ -584,13 +583,9 @@ function FortForm(props: { client: Client; now: FortRetentionPolicy; changed: ()
         </void-stack>
       </form>
       <Show when={asking()}>
-        <ActionDialog title="Delete old tags in every repository that uses the Fort default?" action="Delete old tags" color="error" run={put} onClose={() => setAsking(false)}>
-          <p>{sentence(draft())} Pinned images and immutable tags stay.</p>
-          <p>
-            Older tags are deleted within minutes, and later ones without asking again. To see
-            which ones first, save the default with automatic deletion off, and preview it in a repository's Storage tab.
-          </p>
-          <p>This can't be undone. Unused layers are freed at the next clean-up.</p>
+        <ActionDialog title="Auto-delete old tags across default repositories?" action="Turn on" color="error" run={put} onClose={() => setAsking(false)}>
+          <p>{sentence(draft())} Applies to every repository using the Fort default.</p>
+          <p>Pins and immutable tags stay. This can't be undone.</p>
         </ActionDialog>
       </Show>
     </>
