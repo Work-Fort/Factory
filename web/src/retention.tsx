@@ -50,7 +50,7 @@ export function sentence(d: { keep: number | null; days: number | null }): strin
   const young = `under ${plural(d.days ?? 0, 'day')} old`;
   if (d.keep && d.days) return `Keeps ${newest} and any tag ${young}.`;
   if (d.keep) return `Keeps ${newest}.`;
-  if (d.days) return `Keeps tags ${young}.`;
+  if (d.days) return `Keeps tags ${young}. Can remove all unpinned tags.`;
   return 'No limit set. All tags stay.';
 }
 
@@ -77,7 +77,7 @@ function RuleFields(props: { draft: Draft; onChange: (change: Partial<Draft>) =>
         <void-row>
           <void-row-text>
             <span>Delete old tags automatically</span>
-            <span data-void-type="caption">Pins and immutable tags stay. Unused layers clear on clean-up.</span>
+            <span data-void-type="caption">Pins and immutable tags stay. Layers clear on clean-up.</span>
           </void-row-text>
           <void-switch
             aria-label="Delete old tags automatically"

@@ -517,6 +517,7 @@ describe('old tags', () => {
     await openTab();
     expect(text()).toContain('Keeps the 10 newest tags and any tag under 30 days old. Auto-delete is off.');
     await choose('custom');
+    expect(text()).toContain('Pins and immutable tags stay. Layers clear on clean-up.');
     await enter('Newest tags to keep', 1);
     await enter('Days to keep a tag', null);
     expect(text()).toContain('Keeps the newest tag. Auto-delete is off.');
@@ -529,7 +530,7 @@ describe('old tags', () => {
     await enter('Days to keep a tag', 36_501);
     expect(button('Save rule').disabled).toBe(true);
     await enter('Days to keep a tag', 1);
-    expect(text()).toContain('Keeps tags under 1 day old. Older tags delete automatically.');
+    expect(text()).toContain('Keeps tags under 1 day old. Can remove all unpinned tags. Older tags delete automatically.');
     expect(button('Save rule').disabled).toBe(false);
   });
 
