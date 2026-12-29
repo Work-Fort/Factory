@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -150,6 +151,36 @@ func TestPendingRemovals(t *testing.T) {
 		must(b.T, b.registry.Tidy(ctx))
 		if n := pending(); n != 0 {
 			b.Errorf("%d bytes wait in the end", n)
+		}
+	})
+}
+
+func TestPreviewExpires(t *testing.T) {
+	eachBench(t, func(b *bench) {
+		ctx := b.Context()
+		b.tagged("a1", "a2", "a3")
+		b.later.Store(int64(48 * time.Hour))
+		_, _, err := b.control.SetRetentionPolicy(ctx, b.me, b.repo.ID, RetentionChoice{Rule: &domain.RetentionRule{KeepLastTags: 1}, Expected: 1})
+		must(b.T, err)
+		_, p, err := b.control.PreviewRetention(ctx, b.me, b.repo.ID, nil, Page{Size: 1})
+		must(b.T, err)
+		stale := func(err error, field string) {
+			b.Helper()
+			var s *domain.StaleError
+			if !errors.As(err, &s) || s.Field != field {
+				b.Errorf("got %v, want a stale %s", err, field)
+			}
+		}
+		b.later.Add(int64(previewTTL - time.Minute))
+		_, _, err = b.control.PreviewRetention(ctx, b.me, b.repo.ID, nil, Page{Size: 1, Token: p.Next})
+		must(b.T, err)
+		b.later.Add(int64(time.Minute))
+		_, _, err = b.control.PreviewRetention(ctx, b.me, b.repo.ID, nil, Page{Size: 1, Token: p.Next})
+		stale(err, "page_token")
+		_, _, _, err = b.control.ApplyRetention(ctx, b.me, b.repo.ID, p.Token, true, "k")
+		stale(err, "preview_token")
+		if got := b.tags(b.repo.ID); got != "a1 a2 a3" {
+			b.Errorf("left: %s", got)
 		}
 	})
 }

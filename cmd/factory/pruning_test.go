@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Factory/internal/domain"
+	"github.com/Work-Fort/Factory/internal/infra/sqlstore"
 )
 
 type tagVector struct {
@@ -51,6 +54,29 @@ type retentionVectors struct {
 			Policy json.RawMessage
 		}
 	} `json:"policy_sequences"`
+	Previews []struct {
+		ID        string
+		SavedRule json.RawMessage `json:"saved_rule"`
+		Calls     []struct {
+			At      time.Time
+			Request map[string]any
+			Status  int
+			Body    json.RawMessage
+		}
+	}
+	Hidden struct {
+		ManifestBytes int64                    `json:"manifest_bytes,string"`
+		Blobs         map[domain.Digest]string // sizes
+		Scenarios     []struct {
+			ID        string
+			Elsewhere []domain.Digest `json:"referenced_elsewhere"`
+			Answers   []struct {
+				Grants []string
+				Type   string
+				Body   json.RawMessage
+			}
+		}
+	} `json:"hidden_references"`
 	Applies []struct {
 		ID       string
 		Snapshot struct {
@@ -725,6 +751,174 @@ func TestStorageBreakdown(t *testing.T) {
 		}
 		if s := p.storage(f.admin()); s.EstimatedReclaimableBytes != nil {
 			t.Errorf("an estimate without a criterion: %v", s)
+		}
+	})
+}
+
+func same(c string) domain.Digest { return domain.Digest("sha256:" + strings.Repeat(c, 64)) }
+
+// record puts a manifest from the vectors in the database, which no push can make.
+func (p pruned) record(digest domain.Digest, size int64, blobs map[domain.Digest]string, tag string, updated time.Time) {
+	p.Helper()
+	body := strings.Repeat("20", int(size))
+	if sqlstore.IsPostgres(p.cfg.DB) {
+		body = `'\x` + body + `'`
+	} else {
+		body = `X'` + body + `'`
+	}
+	q := []string{fmt.Sprintf(`INSERT INTO manifests (repo_id, digest, media_type, body, created_at, touched_at) VALUES ('%s', '%s', '%s', %s, 1, 1)`,
+		p.repo, digest, domain.MediaOCIManifest, body)}
+	used := size
+	for d, n := range blobs {
+		bytes, err := strconv.ParseInt(n, 10, 64)
+		must(p.T, err)
+		used += bytes
+		q = append(q, fmt.Sprintf(`INSERT INTO blobs (repo_id, digest, size, pushed_at) VALUES ('%s', '%s', %d, 1)`, p.repo, d, bytes),
+			fmt.Sprintf(`INSERT INTO manifest_blobs (repo_id, manifest, blob) VALUES ('%s', '%s', '%s')`, p.repo, digest, d))
+	}
+	if tag != "" {
+		q = append(q, fmt.Sprintf(`INSERT INTO tags (repo_id, name, digest, updated_at) VALUES ('%s', '%s', '%s', %d)`, p.repo, tag, digest, updated.UnixMilli()))
+	}
+	p.sql(append(q, fmt.Sprintf(`UPDATE repositories SET used_bytes = used_bytes + %d WHERE id = '%s'`, used, p.repo))...)
+}
+
+// plain drops what differs between a daemon and the vectors: IDs, times and tokens.
+func plain(t *testing.T, typ string, raw []byte) string {
+	t.Helper()
+	var m map[string]any
+	must(t, json.Unmarshal(raw, &m))
+	for _, k := range []string{"factory_id", "image_repo_id", "as_of", "cutoff", "expires_at", "preview_token", "next_page_token", "message"} {
+		delete(m, k)
+	}
+	if typ == "RepositoryStorage" {
+		delete(m, "retention_policy")
+	}
+	out, err := json.Marshal(m)
+	must(t, err)
+	return string(out)
+}
+
+func (f *factory) raw(secret, method, path string, body any) response {
+	f.Helper()
+	header := map[string]string{}
+	var data []byte
+	if body != nil {
+		var err error
+		data, err = json.Marshal(body)
+		must(f.T, err)
+		header["Content-Type"] = "application/json"
+	}
+	res, err := f.request(method, f.url+"/api/v1"+path, "Bearer "+secret, header, data)
+	must(f.T, err)
+	return res
+}
+
+// TestHiddenReferenceVectors asks all that the vectors answer, with the grants
+// and the references that they name.
+func TestHiddenReferenceVectors(t *testing.T) {
+	v := readRetentionVectors(t).Hidden
+	each(t, func(f *factory) {
+		n := 0
+		for _, s := range v.Scenarios {
+			for _, a := range s.Answers {
+				n++
+				slug := fmt.Sprintf("s%d", n)
+				p := f.pruned(slug)
+				p.record(same("1"), v.ManifestBytes, v.Blobs, "b1", time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))
+				p.rule(&factoryv1.RetentionRule{KeepLastTags: 1, MaxAgeDays: 30})
+				typ := a.Type[strings.LastIndex(a.Type, ".")+1:]
+				if typ != "RepositoryStorage" { // the newest tag, of which the vectors say nothing
+					p.record(same("9"), 1, nil, "newest", time.Now())
+				}
+				// Other scenarios have the same blobs, which are out of the way by now.
+				f.sql(`DELETE FROM manifest_blobs WHERE repo_id <> '` + p.repo + `'`)
+				if len(s.Elsewhere) > 0 {
+					h := f.pruned("h" + slug)
+					blobs := map[domain.Digest]string{}
+					for _, d := range s.Elsewhere {
+						blobs[d] = v.Blobs[d]
+					}
+					h.record(same("7"), 1, blobs, "keep", time.Now())
+				}
+				for _, g := range a.Grants {
+					where, capability, _ := strings.Cut(g, ":registry:")
+					switch where {
+					case "repository":
+						f.grant("user:"+slug, p.ns, p.repo, capability)
+					case "namespace":
+						f.grant("user:"+slug, p.ns, "", capability)
+					default:
+						f.grant("user:"+slug, "", "", capability)
+					}
+				}
+				secret, base := f.oidc.token(t, slug), "/repositories/"+p.repo
+				var res response
+				switch typ {
+				case "RepositoryStorage":
+					// The tag is the newest here. The rule deletes it if there is a newer one.
+					if strings.Contains(string(a.Body), "estimated_reclaimable_bytes") {
+						f.sql(`UPDATE retention_policies SET keep_last_tags = 0 WHERE repo_id = '` + p.repo + `'`)
+					}
+					res = f.raw(secret, "GET", base+"/storage", nil)
+				case "PreviewRetentionResponse":
+					res = f.raw(secret, "POST", base+"/retention/preview", obj{})
+				case "ApplyRetentionResponse":
+					token := p.preview(secret, &factoryv1.PreviewRetentionRequest{}).PreviewToken
+					res = f.raw(secret, "POST", base+"/retention/apply", obj{"preview_token": token, "confirm": true, "idempotency_key": "k"})
+				default:
+					t.Fatalf("unknown type %s", typ)
+				}
+				if got, want := plain(t, typ, res.body), plain(t, typ, a.Body); res.code != 200 || got != want {
+					t.Errorf("%s, %v, %s: %d\n%s, want\n%s", s.ID, a.Grants, typ, res.code, got, want)
+				}
+			}
+		}
+	})
+}
+
+func TestPreviewVectors(t *testing.T) {
+	v := readRetentionVectors(t)
+	each(t, func(f *factory) {
+		for i, x := range v.Previews {
+			p := f.pruned(fmt.Sprintf("p%d", i))
+			rule := ruleOf(t, x.SavedRule)
+			p.rule(&factoryv1.RetentionRule{KeepLastTags: rule.KeepLastTags, MaxAgeDays: rule.MaxAgeDays})
+			for j := range 3 {
+				p.record(same(fmt.Sprint(j+1)), 1024, nil, fmt.Sprintf("b%d", j+1), time.Date(2026, 10, j+1, 0, 0, 0, 0, time.UTC))
+			}
+			p.record(same("9"), 1, nil, "newest", time.Now())
+			// Something else refers to the manifest of b3.
+			p.sql(fmt.Sprintf(`INSERT INTO manifest_edges (repo_id, manifest, source, target) VALUES ('%s', '%s', '%s', '%s')`, p.repo, same("9"), same("9"), same("3")))
+			tokens := map[string]string{}
+			for j, call := range x.Calls {
+				var want map[string]any
+				must(t, json.Unmarshal(call.Body, &want))
+				if call.Status == 409 {
+					f.sql(`DELETE FROM retention_previews`) // as once it has expired
+				}
+				request := maps.Clone(call.Request) // each database has its own tokens
+				if token, ok := request["page_token"].(string); ok {
+					request["page_token"] = tokens[token]
+				}
+				res := f.raw(f.admin(), "POST", "/repositories/"+p.repo+"/retention/preview", request)
+				var got map[string]any
+				must(t, json.Unmarshal(res.body, &got))
+				for _, k := range []string{"next_page_token", "preview_token"} {
+					if (got[k] == nil) != (want[k] == nil) {
+						t.Errorf("%s, call %d: %s is %v, want %v", x.ID, j, k, got[k], want[k])
+					}
+				}
+				if next, ok := want["next_page_token"].(string); ok {
+					tokens[next], _ = got["next_page_token"].(string)
+				}
+				// These callers have no permission for effects, but an admin does.
+				delete(got, "estimated_reclaimable_bytes")
+				raw, err := json.Marshal(got)
+				must(t, err)
+				if g, w := plain(t, "", raw), plain(t, "", call.Body); res.code != call.Status || g != w {
+					t.Errorf("%s, call %d: %d\n%s, want %d\n%s", x.ID, j, res.code, g, call.Status, w)
+				}
+			}
 		}
 	})
 }
