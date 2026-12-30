@@ -25,7 +25,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const timeout = time.Minute
+const (
+	timeout = time.Minute
+	// longTimeout is for a request that first waits for what is under way, and
+	// then deletes or looks through everything.
+	longTimeout = 10 * time.Minute
+)
 
 // Options say where a Factory is and how to sign in to it.
 type Options struct {
@@ -72,6 +77,13 @@ func New(opts Options) (*Client, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return c, nil
+}
+
+// patient returns the same client with the longTimeout.
+func (c *Client) patient() *Client {
+	long := *c.http
+	long.Timeout = longTimeout
+	return &Client{c.base, c.token, &long}
 }
 
 func readToken(file string) (string, error) {
@@ -167,6 +179,11 @@ func (c *Client) call(ctx context.Context, method string, segments []string, que
 	if err != nil {
 		return nil, err
 	}
+	return c.send(ctx, method, to, query, body)
+}
+
+// send is call for an escaped path, which may be outside the control API.
+func (c *Client) send(ctx context.Context, method, to string, query url.Values, body []byte) ([]byte, error) {
 	target := strings.TrimRight(c.base.String(), "/") + to
 	if len(query) > 0 {
 		target += "?" + query.Encode()
@@ -222,6 +239,11 @@ func ask[T any](ctx context.Context, c *Client, method string, segments []string
 // askFor calls the API for a message of the contract, which it reads into m.
 func askFor[M proto.Message](ctx context.Context, c *Client, m M, method string, segments []string, query url.Values, body []byte) (Answer[M], error) {
 	raw, err := c.call(ctx, method, segments, query, body)
+	return understood(m, raw, err)
+}
+
+// understood reads an answer into m, unless there is none because of err.
+func understood[M proto.Message](m M, raw []byte, err error) (Answer[M], error) {
 	if err != nil {
 		return Answer[M]{Body: m}, err
 	}

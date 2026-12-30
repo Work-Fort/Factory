@@ -52,5 +52,6 @@ func rootCommand() *cobra.Command {
 	root.AddCommand(daemon)
 	addClientFlags(root)
 	root.AddCommand(registryCommands()...)
+	root.AddCommand(grantsCommand(), keysCommand(), retentionCommand(), gcCommand(), storageCommand())
 	return root
 }
