@@ -28,6 +28,33 @@ is needed to start; limits and access are kept in the database.
 
 `/v1/health`, `/ui/health` and `/metrics` need no sign-in.
 
+## Command line
+
+The same `factory` manages a running Factory, by the API below and with its
+permissions:
+
+```sh
+export FACTORY_URL=https://factory.example FACTORY_TOKEN_FILE=~/.factory-token
+factory namespaces create library --quota 10GiB
+factory repos create --namespace $NAMESPACE_ID valkey
+factory images list --repo $REPO_ID --q latest
+factory pins create production --repo $REPO_ID --digest sha256:<running> --kind deployed
+factory tag-policy set --repo $REPO_ID --pattern 'v*' --expected-revision 1
+```
+
+| Flag | Environment | |
+|---|---|---|
+| `--url` | `FACTORY_URL` | default `http://127.0.0.1:17400` |
+| `--token-file` | `FACTORY_TOKEN_FILE` | file with a bearer token or API key |
+| `--ca-cert` | `FACTORY_CA_CERT` | more authorities to trust |
+| `--client-cert`, `--client-key` | `FACTORY_CLIENT_CERT`, `FACTORY_CLIENT_KEY` | for the listener that signs in by certificate |
+| `--json` | | print the API's answer as it is; nothing if it has none, as after most deletes |
+
+`instance`, `namespaces`, `repos`, `images`, `pins` and `tag-policy` have the
+rest in their `--help`. A command that is refused exits with 1 and says why on
+stderr. `pins update` and `tag-policy set` replace everything: a note or pattern
+that is left out is gone.
+
 ## Namespaces and repositories
 
 An image is `<namespace>/<repository>:<tag>`. Both are created explicitly, and

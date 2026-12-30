@@ -16,14 +16,14 @@ import (
 	factoryv1 "github.com/Work-Fort/Proto/gen/go/workfort/factory/v1"
 )
 
-// client is a machine with crane, a standard OCI client, and nothing else: its
+// ociClient is a machine with crane, a standard OCI client, and nothing else: its
 // home is empty, and it reaches no host but this one.
-type client struct {
+type ociClient struct {
 	*testing.T
 	env []string
 }
 
-func newClient(t *testing.T, logins map[string]string) client {
+func newClient(t *testing.T, logins map[string]string) ociClient {
 	t.Helper()
 	home := t.TempDir()
 	auths := obj{}
@@ -36,10 +36,10 @@ func newClient(t *testing.T, logins map[string]string) client {
 	// Every host but this one is behind a proxy that refuses.
 	wall := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
 	t.Cleanup(wall.Close)
-	return client{t, []string{"HOME=" + home, "DOCKER_CONFIG=" + home, "HTTP_PROXY=" + wall.URL, "HTTPS_PROXY=" + wall.URL, "NO_PROXY=127.0.0.1"}}
+	return ociClient{t, []string{"HOME=" + home, "DOCKER_CONFIG=" + home, "HTTP_PROXY=" + wall.URL, "HTTPS_PROXY=" + wall.URL, "NO_PROXY=127.0.0.1"}}
 }
 
-func (c client) run(args ...string) (string, error) {
+func (c ociClient) run(args ...string) (string, error) {
 	path, err := exec.LookPath("crane")
 	if err != nil {
 		return "", err
@@ -50,7 +50,7 @@ func (c client) run(args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-func (c client) crane(args ...string) string {
+func (c ociClient) crane(args ...string) string {
 	c.Helper()
 	out, err := c.run(args...)
 	if err != nil {

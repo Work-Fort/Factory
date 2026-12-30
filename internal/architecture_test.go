@@ -43,6 +43,11 @@ func broken(dir, imp string) string {
 			return "is not needed to read settings"
 		}
 		return only("internal/domain")
+	case dir == "internal/client": // knows the API by its contract only
+		if thirdParty && !strings.HasPrefix(imp, "github.com/Work-Fort/Proto/") && imp != "google.golang.org/protobuf/proto" && imp != "github.com/google/uuid" {
+			return "is not needed to call the API"
+		}
+		return only()
 	case dir == "internal/infra/httpapi": // drives the app instead of serving it
 		return only("internal/domain", "internal/app")
 	case strings.HasPrefix(dir, "internal/infra/"):
@@ -117,6 +122,10 @@ func TestTheBoundaryRulesRefuse(t *testing.T) {
 		{"internal/config", module + "internal/infra/oidc"},
 		{"internal/infra/blobfs", module + "internal/app"},
 		{"internal/infra/httpapi", module + "internal/infra/sqlstore"},
+		{"internal/infra/httpapi", module + "internal/client"},
+		{"internal/client", module + "internal/app"},
+		{"internal/client", module + "internal/infra/httpapi"},
+		{"internal/client", "github.com/spf13/cobra"},
 		{"web", module + "internal/app"},
 		{"web", "github.com/spf13/viper"},
 		{"cmd/factory", "github.com/minio/minio-go/v7"},
