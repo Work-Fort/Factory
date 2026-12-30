@@ -6,7 +6,7 @@ import { moment, shortPrincipal } from './format';
 import { NavContext } from './nav';
 import { createQuery } from './query';
 import type { AccessTab } from './route';
-import { ActionDialog, Button, Choice, createList, createRefusals, DeleteDialog, ListTable, Text, Trouble, TYPING, Who } from './ui';
+import { ActionDialog, Button, Choice, createList, createRefusals, DeleteDialog, Helper, ListTable, Text, Trouble, TYPING, Who } from './ui';
 
 const ABOUT: Record<Capability, string> = {
   'registry:read': 'Read: pull images',
@@ -198,12 +198,7 @@ function Finder<T>(props: {
   );
   return (
     <>
-      <void-field
-        label={props.label}
-        helper={answer().data?.next ? `The first ${FOUND} matches are listed. Type more to find others.` : props.helper}
-        error={props.error}
-        required
-      >
+      <void-field label={props.label} error={props.error} required>
         <void-combobox
           manual
           allow-custom={props.free}
@@ -233,6 +228,7 @@ function Finder<T>(props: {
             </For>
           </void-combobox-content>
         </void-combobox>
+        <Helper text={answer().data?.next ? `The first ${FOUND} matches are listed. Type more to find others.` : props.helper} />
       </void-field>
       <Trouble answer={answer()} reload={reload} />
     </>

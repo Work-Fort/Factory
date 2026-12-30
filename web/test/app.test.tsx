@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Void components aren't loaded here: their events are sent by hand.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import packageJSON from '../package.json';
 import type { StorageStatus } from '../src/client';
 import { manifest, mount, unmount } from '../src/index';
 
@@ -799,5 +800,35 @@ describe('the layout', () => {
     await open('/repositories/img_1');
     expect(inline()).toEqual(['v1', 'v2', 'Deployed pin: production']);
     expect(cell().querySelector('void-popover')).toBeNull();
+  });
+});
+
+describe('the Voidable packages', () => {
+  it('TestVoidableVersionPinnedExact0821AndFieldHelpersUseChildElement', async () => {
+    // Scope shares one copy of the components, so every remote pins the same one.
+    const { dependencies, devDependencies } = packageJSON;
+    expect({ ...dependencies, ...devDependencies }).toMatchObject({ '@voidable/ui': '0.82.1', '@voidable/theme': '0.82.1', '@voidable/cli': '0.82.1' });
+
+    const helper = (label: string) => [...field(label).querySelectorAll(':scope > void-field-helper')].map((h) => h.textContent);
+    const none = () => expect(el.querySelector('void-field[helper]')).toBeNull();
+    answer = ({ path }) => {
+      if (path === '/repositories/img_1') return { image_repo_id: 'img_1', namespace_id: 'ns_1', name: 'api' };
+      if (path === '/namespaces/ns_1') return { namespace_id: 'ns_1', slug: 'team' };
+      if (path.endsWith('/tag-policy')) return { immutable_patterns: ['v*'], revision: '1', updated_at: '2026-12-01T00:00:00Z' };
+      return {};
+    };
+
+    await open('');
+    await press('New namespace');
+    expect(helper('Name')).toEqual(['Lowercase letters, digits, and hyphens. Forms the first part of every image address.']);
+    none();
+
+    unmount(el);
+    await open('/grants');
+    await press('New grant');
+    expect(helper('Principal')).toEqual(['The name of an API key, or user:<sub>, mtls:<name> or project:<id>.']);
+    expect(helper('Repository')).toEqual(['Choose its namespace first.']);
+    expect(helper('Namespace')).toEqual([]); // no empty one
+    none();
   });
 });
