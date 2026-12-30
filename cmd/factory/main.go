@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Command factory runs the Factory container registry.
+// Command factory runs the Factory container registry, and manages a running one.
 package main
 
 import (
@@ -50,5 +50,7 @@ func rootCommand() *cobra.Command {
 	}
 	config.AddFlags(daemon.Flags())
 	root.AddCommand(daemon)
+	addClientFlags(root)
+	root.AddCommand(registryCommands()...)
 	return root
 }
