@@ -337,14 +337,16 @@ type RetentionSnapshot struct {
 	Reclaimable     int64 // depends on other repositories: not for everyone
 }
 
-// Recheck says which candidates are still there. It fails with a StaleError if
-// one of them no longer qualifies. grace is that of now.
+// Recheck says which candidates still qualify. The others are skipped: those
+// that are gone, were moved or pushed again, or are protected or needed by now.
+// It fails with a StaleError if the policy or the default has changed. grace is
+// that of now.
 //
-// What qualifies only now stays, so manifests are judged as if it did.
+// What qualifies only now stays, so manifests are judged by the tags that are
+// left once only the returned ones are deleted.
 func (s *RetentionSnapshot) Recheck(c *Contents, p RetentionPolicy, grace time.Time) (tags []TagBinding, manifests []ManifestRecord, err error) {
-	stale := &StaleError{Field: "preview_token", Problem: "the preview no longer holds: make a new one"}
 	if p.Revision != s.Revision || p.Default.Revision != s.DefaultRevision {
-		return nil, nil, stale
+		return nil, nil, &StaleError{Field: "preview_token", Problem: "the retention policy has changed: make a new preview"}
 	}
 	if s.Grace.Before(grace) {
 		grace = s.Grace
@@ -358,11 +360,8 @@ func (s *RetentionSnapshot) Recheck(c *Contents, p RetentionPolicy, grace time.T
 	}
 	for _, was := range s.Tags {
 		now, ok := there[was.Name]
-		if !ok {
+		if !ok || now.Digest != was.Digest || !now.UpdatedAt.Equal(was.UpdatedAt) || !surplus[was.Name] {
 			continue
-		}
-		if now.Digest != was.Digest || !now.UpdatedAt.Equal(was.UpdatedAt) || !surplus[was.Name] {
-			return nil, nil, stale
 		}
 		tags = append(tags, now)
 	}
@@ -372,11 +371,8 @@ func (s *RetentionSnapshot) Recheck(c *Contents, p RetentionPolicy, grace time.T
 	}
 	for _, was := range s.Manifests {
 		now, ok := c.Manifests[was.Digest]
-		if !ok {
+		if !ok || !unneeded.has(was.Digest) {
 			continue
-		}
-		if !unneeded.has(was.Digest) {
-			return nil, nil, stale
 		}
 		manifests = append(manifests, now)
 	}
@@ -386,7 +382,8 @@ func (s *RetentionSnapshot) Recheck(c *Contents, p RetentionPolicy, grace time.T
 // maxSkipped is how many skipped candidates are named.
 const maxSkipped = 100
 
-// Skipped counts candidates that were already gone, and names the first.
+// Skipped counts candidates that were not deleted, as they were gone already or
+// no longer qualified, and names the first.
 type Skipped struct {
 	Total int64
 	First []string
@@ -395,8 +392,8 @@ type Skipped struct {
 // Truncated reports whether some are not named.
 func (s Skipped) Truncated() bool { return s.Total > int64(len(s.First)) }
 
-func skipped(gone map[string]bool) Skipped {
-	names := slices.Sorted(maps.Keys(gone))
+func skipped(left map[string]bool) Skipped {
+	names := slices.Sorted(maps.Keys(left))
 	return Skipped{int64(len(names)), names[:min(len(names), maxSkipped)]}
 }
 
@@ -415,21 +412,21 @@ type RetentionOutcome struct {
 // Outcome is that of deleting tags and manifests, of all that s has.
 func (s *RetentionSnapshot) Outcome(tags []TagBinding, manifests []ManifestRecord) RetentionOutcome {
 	out := RetentionOutcome{Tags: int64(len(tags)), Manifests: int64(len(manifests))}
-	goneTags, goneManifests := map[string]bool{}, map[string]bool{}
+	leftTags, leftManifests := map[string]bool{}, map[string]bool{}
 	for _, t := range s.Tags {
-		goneTags[t.Name] = true
+		leftTags[t.Name] = true
 	}
 	for _, m := range s.Manifests {
-		goneManifests[string(m.Digest)] = true
+		leftManifests[string(m.Digest)] = true
 	}
 	for _, t := range tags {
-		delete(goneTags, t.Name)
+		delete(leftTags, t.Name)
 	}
 	for _, m := range manifests {
-		delete(goneManifests, string(m.Digest))
+		delete(leftManifests, string(m.Digest))
 		out.ManifestBytes += m.Size
 	}
-	out.SkippedTags, out.SkippedManifests = skipped(goneTags), skipped(goneManifests)
+	out.SkippedTags, out.SkippedManifests = skipped(leftTags), skipped(leftManifests)
 	return out
 }
 
