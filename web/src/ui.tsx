@@ -38,6 +38,30 @@ export function Button(props: {
   );
 }
 
+/** What is done rarely to the thing that a head is about. Deleting it comes last. */
+export function MoreActions(props: { edit?: () => void; delete: () => void }) {
+  return (
+    <void-dropdown-menu align="end">
+      <void-dropdown-menu-trigger>
+        <void-button size="sm" variant="ghost" aria-label="More actions">
+          ⋯
+        </void-button>
+      </void-dropdown-menu-trigger>
+      <void-dropdown-menu-content>
+        <Show when={props.edit}>
+          <void-dropdown-menu-item value="edit" ref={on('void-select', () => props.edit?.())}>
+            Rename or change quota
+          </void-dropdown-menu-item>
+          <void-dropdown-menu-separator />
+        </Show>
+        <void-dropdown-menu-item value="delete" destructive ref={on('void-select', () => props.delete())}>
+          Delete
+        </void-dropdown-menu-item>
+      </void-dropdown-menu-content>
+    </void-dropdown-menu>
+  );
+}
+
 /** A text field. `onInput` gets what is typed. */
 export function Text(props: {
   label: string;

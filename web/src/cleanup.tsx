@@ -31,13 +31,13 @@ export function Cleanup(props: { client: Client }) {
     <void-section>
       <void-section-head>
         <h2>Clean up</h2>
-        <p>Finds what no tag or pin leads to, in all repositories. Pushes wait while it looks. It takes a grant of registry:gc on the whole service.</p>
+        <p>Removes manifests and blobs not referenced by any tag or pin across all repositories. Pushes pause briefly during cleanup. Requires global registry:gc access.</p>
         <void-actions>
           <Button size="sm" disabled={busy()} onPress={look}>
             {busy() ? 'Looking…' : 'Dry run'}
           </Button>
           <Button size="sm" color="error" disabled={busy() || !counted()} onPress={() => setAsking(true)}>
-            Delete garbage
+            Delete unused data
           </Button>
         </void-actions>
       </void-section-head>
@@ -51,22 +51,22 @@ export function Cleanup(props: { client: Client }) {
         keyed
         fallback={
           <void-empty bordered size="sm">
-            <h3>Start with a dry run</h3>
-            <p>It only counts what would be deleted. Deleting is possible after that.</p>
+            <h3>Run a dry run first</h3>
+            <p>Preview what can be removed before deleting anything.</p>
           </void-empty>
         }
       >
         {(r: RunGCResponse) => (
           <>
             <Show when={r.mode === GCMode.GC_MODE_SWEEP}>
-              <Notice color="success" title="The garbage was deleted">
+              <Notice color="success" title="Unused data deleted">
                 {plural(r.deletedManifests, 'manifest')} ({bytes(r.deletedManifestBytes)}) and {plural(r.deletedBlobs, 'blob')} ({bytes(r.deletedBlobBytes)}).
                 {r.deletedBlobs < r.unreferencedBlobs ? ' Some blobs could not be deleted yet, and are tried again by themselves.' : ''}
               </Notice>
             </Show>
             <Show when={r.mode === GCMode.GC_MODE_DRY_RUN && found(r) === 0}>
-              <Notice color="success" title="There is no garbage">
-                Everything is used, or was pushed too recently to tell.
+              <Notice color="success" title="Nothing to clean up">
+                Everything is still in use or was pushed too recently to collect.
               </Notice>
             </Show>
             <void-description-list>
@@ -103,7 +103,7 @@ export function Cleanup(props: { client: Client }) {
       <Show when={asking() && counted()} keyed>
         {(r: RunGCResponse) => (
           <ActionDialog
-            title="Delete the garbage?"
+            title="Delete unused data?"
             action="Delete"
             color="error"
             run={async () => {
@@ -112,8 +112,8 @@ export function Cleanup(props: { client: Client }) {
             onClose={() => setAsking(false)}
           >
             <p>
-              The dry run found {plural(r.unreferencedManifests, 'manifest')} and {plural(r.unreferencedBlobs, 'blob')},{' '}
-              {bytes(r.unreferencedManifestBytes + r.unreferencedBlobBytes)} in all. What is garbage by now is deleted, and that can't be undone.
+              Dry run found {plural(r.unreferencedManifests, 'manifest')} and {plural(r.unreferencedBlobs, 'blob')} (
+              {bytes(r.unreferencedManifestBytes + r.unreferencedBlobBytes)} total). Unreferenced data will be permanently deleted.
             </p>
           </ActionDialog>
         )}

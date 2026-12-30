@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import { createSignal, For, Match, onCleanup, Show, Switch, useContext } from 'solid-js';
 import { CAPABILITIES, type APIKey, type Capability, type Client, type Grant, type Namespace, type NewGrant, type Page, type Repository } from './client';
 import { on } from './events';
 import { moment, shortPrincipal } from './format';
+import { NavContext } from './nav';
 import { createQuery } from './query';
+import type { AccessTab } from './route';
 import { ActionDialog, Button, Choice, createList, createRefusals, DeleteDialog, ListTable, Text, Trouble, TYPING, Who } from './ui';
 
 const ABOUT: Record<Capability, string> = {
@@ -14,7 +16,35 @@ const ABOUT: Record<Capability, string> = {
   'registry:pin': 'Pin: manage the pins below a prefix',
 };
 
-export function Grants(props: { client: Client }) {
+/** Who may do what, and the keys that robots sign in with. */
+export function Access(props: { client: Client; tab: AccessTab }) {
+  const nav = useContext(NavContext);
+  return (
+    <void-section>
+      <void-section-head>
+        <h2>Access</h2>
+      </void-section-head>
+      <void-tabs variant="underline" prop:value={props.tab} ref={on<{ value: string }>('void-change', (d) => nav.go({ view: d.value as AccessTab }))}>
+        <void-tabs-list>
+          <void-tabs-trigger value="grants">Grants</void-tabs-trigger>
+          <void-tabs-trigger value="keys">API keys</void-tabs-trigger>
+        </void-tabs-list>
+        <void-tabs-content value="grants">
+          <Show when={props.tab === 'grants'}>
+            <Grants client={props.client} />
+          </Show>
+        </void-tabs-content>
+        <void-tabs-content value="keys">
+          <Show when={props.tab === 'keys'}>
+            <Keys client={props.client} />
+          </Show>
+        </void-tabs-content>
+      </void-tabs>
+    </void-section>
+  );
+}
+
+function Grants(props: { client: Client }) {
   const list = createList(
     () => 'grants',
     (page, signal) => props.client.grants(page, signal),
@@ -26,10 +56,9 @@ export function Grants(props: { client: Client }) {
   };
   const close = () => setAsking(undefined);
   return (
-    <void-section>
+    <void-stack>
       <void-section-head>
-        <h2>Grants</h2>
-        <p>A grant gives one capability to a user, a robot's key, a client certificate or a project.</p>
+        <p>Grant a user, API key, client certificate, or project access to registries.</p>
         <void-actions>
           <Button variant="filled" size="sm" onPress={() => setAsking({ do: 'create' })}>
             New grant
@@ -40,7 +69,7 @@ export function Grants(props: { client: Client }) {
         list={list}
         label="Grants"
         search="Search principals, capabilities, prefixes and IDs"
-        empty="There are no grants that you may change."
+        empty="No grants to manage."
         head={
           <>
             <th data-stack="title">Principal</th>
@@ -112,11 +141,11 @@ export function Grants(props: { client: Client }) {
             }}
             onClose={close}
           >
-            It works at once, also for clients that are signed in.
+            This takes effect immediately, including for active sessions.
           </DeleteDialog>
         </Match>
       </Switch>
-    </void-section>
+    </void-stack>
   );
 }
 
@@ -339,7 +368,7 @@ function RotateDialog(props: { client: Client; grant: Grant; saved: () => void; 
   );
 }
 
-export function Keys(props: { client: Client }) {
+function Keys(props: { client: Client }) {
   const list = createList(
     () => 'keys',
     (page, signal) => props.client.keys(page, signal),
@@ -348,10 +377,9 @@ export function Keys(props: { client: Client }) {
   const [made, setMade] = createSignal<APIKey | undefined>(undefined);
   const [revoking, setRevoking] = createSignal<APIKey | undefined>(undefined);
   return (
-    <void-section>
+    <void-stack>
       <void-section-head>
-        <h2>API keys</h2>
-        <p>A key is the password for docker login, and signs in to the API.</p>
+        <p>Use API keys for docker login and API authentication.</p>
         <void-actions>
           <Button variant="filled" size="sm" onPress={() => setCreating(true)}>
             New API key
@@ -361,10 +389,10 @@ export function Keys(props: { client: Client }) {
       <Show when={made()} keyed>
         {(k: APIKey) => (
           <void-alert color="success">
-            <void-alert-title>{k.name} was made. Copy its key now</void-alert-title>
+            <void-alert-title>{k.name} created — copy the key now</void-alert-title>
             <void-alert-description>
               <void-stack>
-                <span>It is not shown again. Its principal, for grants, is {k.principal}.</span>
+                <span>This key won't be shown again. Grant permissions to principal {k.principal}.</span>
                 <void-code wrap>
                   <void-code-title>API key</void-code-title>
                   <void-code-copy>
@@ -388,7 +416,7 @@ export function Keys(props: { client: Client }) {
         list={list}
         label="API keys"
         search="Search names and principals"
-        empty="There are no API keys that you may see."
+        empty="No API keys to show."
         head={
           <>
             <th data-stack="title">Name</th>
@@ -441,11 +469,11 @@ export function Keys(props: { client: Client }) {
             }}
             onClose={() => setRevoking(undefined)}
           >
-            Whatever signs in with this key stops working. This can't be undone.
+            Clients using this key will immediately lose access. This can't be undone.
           </DeleteDialog>
         )}
       </Show>
-    </void-section>
+    </void-stack>
   );
 }
 
@@ -461,24 +489,24 @@ function KeyDialog(props: { client: Client; made: (key: APIKey) => void; onClose
     <ActionDialog title="New API key" action="Create" disabled={!name().trim()} refusals={refusals} run={run} onClose={props.onClose}>
       <Text
         label="Name"
-        helper="What it is for, such as ci."
+        helper="A short label, such as ci."
         error={refusals.at('name')}
         required
         value={name()}
         onInput={refusals.edit('name', setName)}
       />
       <Text
-        label="Last day"
-        helper="Optional. Without it the key never expires."
+        label="Expiration date"
+        helper="Optional. Leave blank so the key never expires."
         error={refusals.at('expires_at')}
         type="date"
         value={expires()}
         onInput={refusals.edit('expires_at', setExpires)}
       />
       <void-checkbox prop:checked={personal()} ref={on<{ checked: boolean }>('void-change', (d) => setPersonal(d.checked))}>
-        It signs in as me, with all that I may do
+        Use my personal permissions
       </void-checkbox>
-      <p>Otherwise it is a robot of its own, which may do nothing until it is granted something.</p>
+      <p>Leave unchecked to create a robot key with no permissions until you add grants.</p>
     </ActionDialog>
   );
 }

@@ -152,10 +152,10 @@ describe('the module', () => {
 describe('the links', () => {
   it('has the current one in sight, on load and after going elsewhere', async () => {
     await open('/storage');
-    expect(shown.map((e) => e.textContent)).toEqual(['Storage and backup']);
-    [...el.querySelectorAll('a')].find((a) => a.textContent === 'Grants')!.click();
+    expect(shown.map((e) => e.textContent)).toEqual(['Storage']);
+    [...el.querySelectorAll('a')].find((a) => a.textContent === 'Access')!.click();
     await settle();
-    expect(shown.map((e) => e.textContent)).toEqual(['Storage and backup', 'Grants']);
+    expect(shown.map((e) => e.textContent)).toEqual(['Storage', 'Access']);
   });
 });
 
@@ -438,16 +438,16 @@ describe('a clean-up', () => {
       return { mode, ...counts, ...(mode === 'GC_MODE_SWEEP' ? { deleted_manifests: '2', deleted_blobs: '3', deleted_blob_bytes: '2048' } : {}) };
     };
     await open('/cleanup');
-    expect(button('Delete garbage').disabled).toBe(true);
+    expect(button('Delete unused data').disabled).toBe(true);
     await press('Dry run');
     expect(changes()).toEqual([['POST', '/gc', { mode: 'GC_MODE_DRY_RUN' }]]);
-    await press('Delete garbage');
-    expect(dialogText()).toContain('2 manifests and 3 blobs, 3 KiB in all');
+    await press('Delete unused data');
+    expect(dialogText()).toContain('Dry run found 2 manifests and 3 blobs (3 KiB total). Unreferenced data will be permanently deleted.');
     expect(changes().length).toBe(1);
     await submit();
     expect(changes()[1]).toEqual(['POST', '/gc', { mode: 'GC_MODE_SWEEP' }]);
-    expect(text()).toContain('The garbage was deleted');
-    expect(button('Delete garbage').disabled).toBe(true);
+    expect(text()).toContain('Unused data deleted');
+    expect(button('Delete unused data').disabled).toBe(true);
   });
 });
 
@@ -658,5 +658,136 @@ describe('the principal of a grant', () => {
     const before = calls.length;
     await vi.advanceTimersByTimeAsync(300);
     expect(calls.length).toBe(before); // only keys can be searched for
+  });
+});
+
+describe('the layout', () => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const created_at = '2026-12-01T00:00:00Z';
+  const namespace = { namespace_id: 'ns_1', slug: 'team', quota_bytes: 0, used_bytes: 0, created_at };
+  const repository = { image_repo_id: 'img_1', namespace_id: 'ns_1', name: 'api', full_name: 'team/api', quota_bytes: 0, used_bytes: 0, created_at };
+  const tag = (name: string, more: object = {}) => ({ name, digest, pull_ref: `factory/team/api:${name}`, ...more });
+  const pin = (pin_name: string) => ({ pin_name, digest, kind: 'IMAGE_PIN_KIND_DEPLOYED', revision: '1' });
+  let image: { tags: object[]; pins: object[] };
+
+  beforeEach(() => {
+    image = { tags: [tag('v1', { protected: true }), tag('v1.2'), tag('v1.2.3', { protected: true }), tag('latest', { protected: true })], pins: [pin('production')] };
+    const usual = answer;
+    answer = (call) => {
+      const path = call.path.split('?')[0]!;
+      if (path === '/namespaces') return { namespaces: [namespace] };
+      if (path === '/namespaces/ns_1') return namespace;
+      if (path === '/namespaces/ns_1/repositories') return { repositories: [repository] };
+      if (path === '/repositories/img_1') return repository;
+      if (path === '/repositories/img_1/pins') return { pins: [pin('production')] };
+      if (path === '/repositories/img_1/tag-policy') return { immutable_patterns: ['v*'], revision: '1' };
+      if (path === '/repositories/img_1/storage') return { live_bytes: '1', retention_policy: { source: 'RETENTION_POLICY_SOURCE_DEFAULT', effective_rule: {}, fort_default: {}, revision: '1' } };
+      if (path === '/retention-policy') return { rule: {}, revision: '1' };
+      if (path.startsWith('/repositories/img_1/')) return { images: [{ digest, size_bytes: '1', ...image }], manifests: [{ digest, size_bytes: '1', ...image }] };
+      if (path === '/grants') {
+        return { grants: [{ grant_id: 'gr_1', principal: 'user:kim', capability: 'registry:pin', namespace_id: 'ns_1', pin_prefix: 'a.', created_by: 'user:admin', created_at }] };
+      }
+      if (path === '/api-keys') return { api_keys: [{ key_id: 'k', name: 'ci', principal: 'key:key_1', created_by: 'user:admin', created_at }] };
+      if (path === '/gc') return { mode: 'GC_MODE_DRY_RUN', unreferenced_blobs: '1' };
+      return usual(call);
+    };
+  });
+
+  const words = (e: Element) => e.textContent!.replace(/\s+/g, ' ').trim();
+  const links = () => [...el.querySelectorAll('void-nav-links > a')];
+  const tabs = () => el.querySelector('void-tabs') as HTMLElement & { value: string };
+  const items = () => [...el.querySelectorAll('void-dropdown-menu-item')];
+  const menuButton = () => el.querySelector('void-dropdown-menu-trigger > void-button[aria-label="More actions"]');
+  const choose = (name: string) => send(items().find((i) => words(i) === name)!, 'void-select', { value: '' });
+
+  it('TestTopNavHasAtMostFourLinksAndRoutesGrantsAndKeys', async () => {
+    await open('/grants');
+    expect(links().map(words)).toEqual(['Registry', 'Access', 'Clean up', 'Storage']);
+    const current = () => links().filter((a) => a.getAttribute('aria-current') === 'page').map(words);
+    expect(current()).toEqual(['Access']);
+    expect(tabs().getAttribute('variant')).toBe('underline');
+    expect([...tabs().querySelectorAll('void-tabs-trigger')].map(words)).toEqual(['Grants', 'API keys']);
+    expect(tabs().value).toBe('grants');
+    expect(button('New grant')).toBeTruthy();
+    expect(() => button('New API key')).toThrow();
+
+    await send(tabs(), 'void-change', { value: 'keys' });
+    expect(window.location.pathname).toBe('/forts/home/factory/keys');
+    expect(tabs().value).toBe('keys');
+    expect(current()).toEqual(['Access']);
+    expect(button('New API key')).toBeTruthy();
+    expect(() => button('New grant')).toThrow();
+    await send(tabs(), 'void-change', { value: 'grants' });
+    expect(window.location.pathname).toBe('/forts/home/factory/grants');
+    expect(button('New grant')).toBeTruthy();
+
+    unmount(el);
+    await open('/keys');
+    expect(current()).toEqual(['Access']);
+    expect(tabs().value).toBe('keys');
+    expect(button('New API key')).toBeTruthy();
+  });
+
+  it('TestActionRowsRespectFourControlLimitAndOverflowMenu', async () => {
+    const check = (route: string) => {
+      const rows = [...el.querySelectorAll('void-actions, void-nav-links, void-tabs-list')];
+      expect(rows.length, route).toBeGreaterThan(1);
+      for (const r of rows) expect(r.children.length, `${route}: ${words(r)}`).toBeLessThanOrEqual(4);
+    };
+    const views: [string, string][] = [
+      ['', 'New namespace'],
+      ['/namespaces/ns_1', 'New repository'],
+      ['/repositories/img_1', 'Pin'],
+      ['/repositories/img_1?tab=pins', 'New pin'],
+      ['/repositories/img_1?tab=policy', 'Save patterns'],
+      ['/repositories/img_1?tab=storage', 'Save rule'],
+      ['/grants', 'Rotate'],
+      ['/keys', 'Revoke'],
+      ['/cleanup', 'Dry run'],
+      ['/storage', 'Save settings'],
+    ];
+    for (const [route, shows] of views) {
+      await open(route);
+      expect(button(shows), route).toBeTruthy(); // it is there, and not an error
+      check(route);
+      unmount(el);
+    }
+
+    await open('/namespaces/ns_1');
+    expect(menuButton()).not.toBeNull();
+    expect(items().map(words)).toEqual(['Rename or change quota', 'Delete']);
+    expect(items().at(-1)!.hasAttribute('destructive')).toBe(true);
+    await choose('Rename or change quota');
+    expect(dialogText()).toContain('Change the namespace');
+    await press('Cancel');
+    await choose('Delete');
+    expect(dialogText()).toContain('Delete team?');
+    unmount(el);
+
+    await open('/repositories/img_1');
+    expect(button('Rename or change quota')).toBeTruthy();
+    expect(menuButton()).not.toBeNull();
+    expect(items().map(words)).toEqual(['Delete']);
+    expect(items().at(-1)!.hasAttribute('destructive')).toBe(true);
+    await choose('Delete');
+    expect(dialogText()).toContain('Delete team/api?');
+  });
+
+  it('TestImageBadgesCollapseAfterThreeIntoOverflow', async () => {
+    await open('/repositories/img_1');
+    const cell = () => el.querySelector('tbody td')!;
+    const inline = () => [...cell().querySelectorAll('void-actions > void-badge')].map(words);
+    const rest = () => [...cell().querySelectorAll('void-popover-content void-badge')].map(words);
+    expect(inline()).toEqual(['v1 (immutable)', 'v1.2', 'v1.2.3 (immutable)']);
+    const more = cell().querySelector('void-popover-trigger > void-button')!;
+    expect(words(more)).toBe('+2 more');
+    expect(more.getAttribute('aria-label')).toBe('Show 2 more tags and pins');
+    expect(rest()).toEqual(['latest (immutable)', 'Deployed pin: production']);
+    unmount(el);
+
+    image = { tags: [tag('v1'), tag('v2')], pins: [pin('production')] };
+    await open('/repositories/img_1');
+    expect(inline()).toEqual(['v1', 'v2', 'Deployed pin: production']);
+    expect(cell().querySelector('void-popover')).toBeNull();
   });
 });

@@ -9,7 +9,7 @@ import { createQuery } from './query';
 import { EditDialog, used } from './registry';
 import { StorageTab } from './retention';
 import type { RepositoryTab } from './route';
-import { ActionDialog, Button, Choice, createList, createRefusals, DeleteDialog, ListTable, Notice, problem, Text, Trouble, Who } from './ui';
+import { ActionDialog, Button, Choice, createList, createRefusals, DeleteDialog, ListTable, MoreActions, Notice, problem, Text, Trouble, Who } from './ui';
 
 const KINDS = [
   { value: String(ImagePinKind.DEPLOYED), label: 'Deployed' },
@@ -48,12 +48,10 @@ export function RepositoryView(props: { client: Client; id: string; tab: Reposit
           <h2>{repo().full_name}</h2>
           <p>{used(repo())} used</p>
           <void-actions>
-            <Button size="sm" variant="ghost" color="error" onPress={() => setAsking('delete')}>
-              Delete
-            </Button>
             <Button size="sm" onPress={() => setAsking('edit')}>
               Rename or change quota
             </Button>
+            <MoreActions delete={() => setAsking('delete')} />
           </void-actions>
         </void-section-head>
         <void-tabs
@@ -93,7 +91,7 @@ export function RepositoryView(props: { client: Client; id: string; tab: Reposit
             <EditDialog
               title="Change the repository"
               field="name"
-              warning="Renaming changes the address of its images. Clients that use the old one fail."
+              warning="Renaming changes this repository's image address. Clients using the old address will fail."
               name={repo().name}
               quota={repo().quota_bytes}
               save={(name, quota) => props.client.updateRepository(props.id, { name, quota_bytes: quota })}
@@ -111,7 +109,7 @@ export function RepositoryView(props: { client: Client; id: string; tab: Reposit
               }}
               onClose={() => setAsking(undefined)}
             >
-              This deletes all its images and the grants on it, and can't be undone. It is refused while a pin or an immutable tag protects something.
+              Deletes all images and grants in this repository. This can't be undone. Fails if a pin or immutable tag protects an image.
             </DeleteDialog>
           </Match>
         </Switch>
@@ -126,6 +124,58 @@ function platforms(i: ImageManifest): string {
   return (all.length > 6 ? [...all.slice(0, 6), `${all.length - 6} more`] : all).join(', ') || UNKNOWN;
 }
 
+/** How many tags and pins of an image its row shows. The others are behind a button. */
+const MARKS = 3;
+
+function Marks(props: { image: ImageManifest }) {
+  const all = () => [...props.image.tags, ...props.image.pins];
+  const rest = () => all().slice(MARKS);
+  return (
+    <void-actions>
+      <For each={all().slice(0, MARKS)}>{(m) => <Mark of={m} />}</For>
+      <Show when={rest().length > 0}>
+        <void-popover>
+          <void-popover-trigger>
+            <void-button size="sm" variant="ghost" aria-label={`Show ${rest().length} more tags and pins`}>
+              +{rest().length} more
+            </void-button>
+          </void-popover-trigger>
+          <void-popover-content>
+            <void-scroll-area max-height="16rem">
+              <void-stack>
+                <For each={rest()}>
+                  {(m) => (
+                    <div>
+                      <Mark of={m} />
+                    </div>
+                  )}
+                </For>
+              </void-stack>
+            </void-scroll-area>
+          </void-popover-content>
+        </void-popover>
+      </Show>
+      <Show when={all().length === 0}>
+        <span data-void-type="caption">No tag</span>
+      </Show>
+    </void-actions>
+  );
+}
+
+function Mark(props: { of: ImageManifest['tags'][number] | ImageManifest['pins'][number] }) {
+  const m = props.of;
+  return 'pinName' in m ? (
+    <void-badge size="sm" color="info" title={`Kept by the pin ${m.pinName}`}>
+      {kindName(m.kind)} pin: {m.pinName}
+    </void-badge>
+  ) : (
+    <void-badge size="sm" variant="outline" title={m.pullRef}>
+      {m.name}
+      {m.protected ? ' (immutable)' : ''}
+    </void-badge>
+  );
+}
+
 function Images(props: { client: Client; id: string }) {
   const list = createList(
     () => props.id,
@@ -138,7 +188,7 @@ function Images(props: { client: Client; id: string }) {
         list={list}
         label="Images"
         search="Search tags and digests"
-        empty="Nothing was pushed yet."
+        empty="No images pushed yet."
         head={
           <>
             <th data-stack="title">Tags</th>
@@ -153,26 +203,7 @@ function Images(props: { client: Client; id: string }) {
         {(i: ImageManifest) => (
           <tr>
             <td>
-              <void-actions>
-                <For each={i.tags}>
-                  {(t) => (
-                    <void-badge size="sm" variant="outline" title={t.pullRef}>
-                      {t.name}
-                      {t.protected ? ' (immutable)' : ''}
-                    </void-badge>
-                  )}
-                </For>
-                <For each={i.pins}>
-                  {(p) => (
-                    <void-badge size="sm" color="info" title={`Kept by the pin ${p.pinName}`}>
-                      {kindName(p.kind)} pin: {p.pinName}
-                    </void-badge>
-                  )}
-                </For>
-                <Show when={i.tags.length + i.pins.length === 0}>
-                  <span data-void-type="caption">No tag</span>
-                </Show>
-              </void-actions>
+              <Marks image={i} />
             </td>
             <td>
               <span data-void-type="code" title={i.digest}>
@@ -216,7 +247,7 @@ function Pins(props: { client: Client; id: string }) {
   return (
     <void-stack>
       <void-section-head>
-        <p>A pin keeps an image, whatever happens to its tags.</p>
+        <p>Pins protect an image from cleanup even if its tags are removed.</p>
         <void-actions>
           <Button size="sm" variant="filled" onPress={() => setAsking({ do: 'create' })}>
             New pin
@@ -227,7 +258,7 @@ function Pins(props: { client: Client; id: string }) {
         list={list}
         label="Pins"
         search="Search pins"
-        empty="No image is pinned. Clean-ups keep only what has a tag."
+        empty="No pinned images yet."
         head={
           <>
             <th data-stack="title">Name</th>
@@ -290,7 +321,7 @@ function Pins(props: { client: Client; id: string }) {
             }}
             onClose={close}
           >
-            The image is then kept only by its tags and other pins. Without any, the next clean-up deletes it.
+            Without a pin, this image is kept only by its tags or other pins. Unreferenced images are removed during cleanup.
           </DeleteDialog>
         </Match>
       </Switch>
