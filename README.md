@@ -40,6 +40,11 @@ factory repos create --namespace $NAMESPACE_ID valkey
 factory images list --repo $REPO_ID --q latest
 factory pins create production --repo $REPO_ID --digest sha256:<running> --kind deployed
 factory tag-policy set --repo $REPO_ID --pattern 'v*' --expected-revision 1
+factory api-keys create ci      # shows the key, once, and its principal
+factory grants create --principal key:$KEY_ID --capability registry:read --namespace $NAMESPACE_ID
+factory retention repo preview --repo $REPO_ID
+factory gc                      # only counts; --mode sweep --confirm deletes
+factory storage usage
 ```
 
 | Flag | Environment | |
@@ -50,10 +55,15 @@ factory tag-policy set --repo $REPO_ID --pattern 'v*' --expected-revision 1
 | `--client-cert`, `--client-key` | `FACTORY_CLIENT_CERT`, `FACTORY_CLIENT_KEY` | for the listener that signs in by certificate |
 | `--json` | | print the API's answer as it is; nothing if it has none, as after most deletes |
 
-`instance`, `namespaces`, `repos`, `images`, `pins` and `tag-policy` have the
-rest in their `--help`. A command that is refused exits with 1 and says why on
-stderr. `pins update` and `tag-policy set` replace everything: a note or pattern
-that is left out is gone.
+`instance`, `namespaces`, `repos`, `images`, `pins`, `tag-policy`, `grants`,
+`api-keys`, `retention`, `gc` and `storage` have the rest in their `--help`. A
+command that is refused exits with 1 and says why on stderr. `pins update`,
+`tag-policy set` and `retention ... set` replace everything: a note, pattern or
+limit that is left out is gone. `storage set-settings` changes only what is given.
+
+`retention repo apply`, `gc --mode sweep` and `storage decrypt` do nothing without
+`--confirm`. `gc --repo` has no dry run, since the API has none for one repository,
+and so needs `--mode sweep` too.
 
 ## Namespaces and repositories
 

@@ -100,9 +100,15 @@ func more(cmd *cobra.Command, next string) {
 	}
 }
 
+// pageFlags are for a list that can be searched.
 func pageFlags(cmd *cobra.Command, search string) *client.Page {
-	page := &client.Page{}
+	page := pagingFlags(cmd)
 	cmd.Flags().StringVar(&page.Query, "q", "", search)
+	return page
+}
+
+func pagingFlags(cmd *cobra.Command) *client.Page {
+	page := &client.Page{}
 	cmd.Flags().IntVar(&page.Size, "page-size", 0, "how many to list at most (default: up to the server)")
 	cmd.Flags().StringVar(&page.Token, "page-token", "", "where to go on, as the page before said")
 	return page
@@ -139,11 +145,23 @@ func keyFlag(cmd *cobra.Command) *string {
 }
 
 // given returns the value of a flag that may be left out, or nil.
-func given(cmd *cobra.Command, name string, value *string) *string {
+func given[T any](cmd *cobra.Command, name string, value *T) *T {
 	if !cmd.Flags().Changed(name) {
 		return nil
 	}
 	return value
+}
+
+// confirmFlag is for what can't be undone. confirmed refuses to go on without it.
+func confirmFlag(cmd *cobra.Command) *bool {
+	return cmd.Flags().Bool("confirm", false, "really do it: this can't be undone")
+}
+
+func confirmed(yes bool, what string) error {
+	if !yes {
+		return fmt.Errorf("%s: add --confirm to go on", what)
+	}
+	return nil
 }
 
 func required(cmd *cobra.Command, names ...string) {
