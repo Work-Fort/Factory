@@ -755,6 +755,7 @@ describe('the layout', () => {
 
     await open('/namespaces/ns_1');
     expect(menuButton()).not.toBeNull();
+    expect(menuButton()!.querySelector('svg')).not.toBeNull();
     expect(items().map(words)).toEqual(['Rename or change quota', 'Delete']);
     expect(items().at(-1)!.hasAttribute('destructive')).toBe(true);
     await choose('Rename or change quota');
@@ -767,6 +768,7 @@ describe('the layout', () => {
     await open('/repositories/img_1');
     expect(button('Rename or change quota')).toBeTruthy();
     expect(menuButton()).not.toBeNull();
+    expect(menuButton()!.querySelector('svg')).not.toBeNull();
     expect(items().map(words)).toEqual(['Delete']);
     expect(items().at(-1)!.hasAttribute('destructive')).toBe(true);
     await choose('Delete');
@@ -783,6 +785,14 @@ describe('the layout', () => {
     expect(words(more)).toBe('+2 more');
     expect(more.getAttribute('aria-label')).toBe('Show 2 more tags and pins');
     expect(rest()).toEqual(['latest (immutable)', 'Deployed pin: production']);
+    unmount(el);
+
+    image = { tags: [tag('v1'), tag('v2'), tag('v3')], pins: [pin('production')] };
+    await open('/repositories/img_1');
+    const one = cell().querySelector('void-popover-trigger > void-button')!;
+    expect(words(one)).toBe('+1 more');
+    expect(one.getAttribute('aria-label')).toBe('Show 1 more tag or pin');
+    expect(rest()).toEqual(['Deployed pin: production']);
     unmount(el);
 
     image = { tags: [tag('v1'), tag('v2')], pins: [pin('production')] };

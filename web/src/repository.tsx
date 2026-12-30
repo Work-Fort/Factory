@@ -136,7 +136,11 @@ function Marks(props: { image: ImageManifest }) {
       <Show when={rest().length > 0}>
         <void-popover>
           <void-popover-trigger>
-            <void-button size="sm" variant="ghost" aria-label={`Show ${rest().length} more tags and pins`}>
+            <void-button
+              size="sm"
+              variant="ghost"
+              aria-label={rest().length === 1 ? 'Show 1 more tag or pin' : `Show ${rest().length} more tags and pins`}
+            >
               +{rest().length} more
             </void-button>
           </void-popover-trigger>

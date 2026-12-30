@@ -44,7 +44,11 @@ export function MoreActions(props: { edit?: () => void; delete: () => void }) {
     <void-dropdown-menu align="end">
       <void-dropdown-menu-trigger>
         <void-button size="sm" variant="ghost" aria-label="More actions">
-          ⋯
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" width="16" height="16">
+            <circle cx="5" cy="12" r="1.75" />
+            <circle cx="12" cy="12" r="1.75" />
+            <circle cx="19" cy="12" r="1.75" />
+          </svg>
         </void-button>
       </void-dropdown-menu-trigger>
       <void-dropdown-menu-content>
