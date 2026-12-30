@@ -460,12 +460,9 @@ function PolicyForm(props: { client: Client; id: string; policy: TagPolicy; save
   return (
     <form onSubmit={save}>
       <void-stack gap="stack">
-        <void-field
-          label="Immutable tag patterns"
-          error={refusals.at('immutable_patterns')}
-          helper="One per line, such as v*. Tags that match can be made, but not moved or deleted, and what they lead to is kept."
-        >
+        <void-field label="Immutable tag patterns" error={refusals.at('immutable_patterns')}>
           <void-textarea autosize rows={4} max-rows={16} prop:value={text()} ref={on<{ value: string }>('void-input', (d) => refusals.edit('immutable_patterns', setText)(d.value))} />
+          <void-field-helper>One per line, such as v*. Tags that match can be made, but not moved or deleted, and what they lead to is kept.</void-field-helper>
         </void-field>
         <span data-void-type="caption">
           Revision {String(was.revision)} · changed {moment(was.updatedAt)}

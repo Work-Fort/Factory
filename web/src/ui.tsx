@@ -66,6 +66,15 @@ export function MoreActions(props: { edit?: () => void; delete: () => void }) {
   );
 }
 
+/** The hint below the control of a field. The field hides it while it shows an error. */
+export function Helper(props: { text?: string }) {
+  return (
+    <Show when={props.text}>
+      <void-field-helper>{props.text}</void-field-helper>
+    </Show>
+  );
+}
+
 /** A text field. `onInput` gets what is typed. */
 export function Text(props: {
   label: string;
@@ -77,7 +86,7 @@ export function Text(props: {
   required?: boolean;
 }) {
   return (
-    <void-field label={props.label} helper={props.helper} error={props.error} required={props.required}>
+    <void-field label={props.label} error={props.error} required={props.required}>
       <void-input
         type={props.type ?? 'text'}
         autocomplete="off"
@@ -85,6 +94,7 @@ export function Text(props: {
         prop:value={props.value}
         ref={on<{ value: string }>('void-input', (d) => props.onInput(d.value))}
       />
+      <Helper text={props.helper} />
     </void-field>
   );
 }
@@ -96,7 +106,7 @@ export interface Option {
 
 export function Choice(props: { label: string; value: string; options: readonly Option[]; onChange: (value: string) => void; helper?: string }) {
   return (
-    <void-field label={props.label} helper={props.helper}>
+    <void-field label={props.label}>
       <void-select>
         <select onChange={(e: Event) => props.onChange((e.currentTarget as HTMLSelectElement).value)}>
           <For each={props.options} keyed={(o: Option) => o.value}>
@@ -108,6 +118,7 @@ export function Choice(props: { label: string; value: string; options: readonly 
           </For>
         </select>
       </void-select>
+      <Helper text={props.helper} />
     </void-field>
   );
 }
