@@ -38,6 +38,34 @@ export function Button(props: {
   );
 }
 
+/** What is done rarely to the thing that a head is about. Deleting it comes last. */
+export function MoreActions(props: { edit?: () => void; delete: () => void }) {
+  return (
+    <void-dropdown-menu align="end">
+      <void-dropdown-menu-trigger>
+        <void-button size="sm" variant="ghost" aria-label="More actions">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" width="16" height="16">
+            <circle cx="5" cy="12" r="1.75" />
+            <circle cx="12" cy="12" r="1.75" />
+            <circle cx="19" cy="12" r="1.75" />
+          </svg>
+        </void-button>
+      </void-dropdown-menu-trigger>
+      <void-dropdown-menu-content>
+        <Show when={props.edit}>
+          <void-dropdown-menu-item value="edit" ref={on('void-select', () => props.edit?.())}>
+            Rename or change quota
+          </void-dropdown-menu-item>
+          <void-dropdown-menu-separator />
+        </Show>
+        <void-dropdown-menu-item value="delete" destructive ref={on('void-select', () => props.delete())}>
+          Delete
+        </void-dropdown-menu-item>
+      </void-dropdown-menu-content>
+    </void-dropdown-menu>
+  );
+}
+
 /** A text field. `onInput` gets what is typed. */
 export function Text(props: {
   label: string;
@@ -373,16 +401,19 @@ export function ListTable<T>(props: {
             </void-empty>
           }
         >
-          <void-table hoverable stack="" scrollable aria-label={props.label}>
-            <table>
-              <thead>
-                <tr>{props.head}</tr>
-              </thead>
-              <tbody>
-                <For each={data()!.items}>{(item) => props.children(item)}</For>
-              </tbody>
-            </table>
-          </void-table>
+          {/* Cells wrap. Only what can't, such as a very long tag, makes it scroll. */}
+          <void-scroll-area orientation="horizontal">
+            <void-table hoverable stack="48rem" aria-label={props.label}>
+              <table>
+                <thead>
+                  <tr>{props.head}</tr>
+                </thead>
+                <tbody>
+                  <For each={data()!.items}>{(item) => props.children(item)}</For>
+                </tbody>
+              </table>
+            </void-table>
+          </void-scroll-area>
         </Show>
         <Show when={props.list.pages() > 1}>
           <void-pagination

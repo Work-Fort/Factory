@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { bytes, editBytes, parseBytes, shortDigest } from '../src/format';
+import { bytes, editBytes, parseBytes, shortDigest, shortName } from '../src/format';
 import { parsePlace, placeHref, type Place } from '../src/route';
 
 describe('sizes', () => {
@@ -38,5 +38,13 @@ describe('addresses', () => {
     for (const a of [undefined, '', '/factory', '/factory/x', '/forts/home/factory/namespaces/', '/forts/home/factory/namespaces/%', '/elsewhere/storage']) {
       expect(parsePlace(a)).toEqual({ view: 'registry' });
     }
+  });
+});
+
+describe('a long name', () => {
+  it('keeps its start and its end', () => {
+    expect(shortName('v1.2.3')).toBe('v1.2.3');
+    expect(shortName('a'.repeat(32))).toBe('a'.repeat(32));
+    expect(shortName('sha-0123456789abcdef0123456789abcdef01234567')).toBe('sha-0123456789abcdef…def01234567');
   });
 });

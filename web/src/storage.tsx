@@ -196,8 +196,12 @@ function Backup(props: { client: Client; status: StorageStatus; changed: () => v
             <span>Encrypt backups in object storage</span>
             <void-stack>
               <span data-void-type="caption">
-                {blocked(s()) || 'Copies are encrypted before they leave this service.'} Direct downloads from R2 (307) are disabled for objects while they are
-                encrypted: pulls are served from the local disk.
+                <Show
+                  when={blocked(s())}
+                  fallback="Encrypts backups before uploading to object storage. Encrypted blobs are served from local disk rather than direct R2 redirects."
+                >
+                  {blocked(s())} Direct downloads from R2 (307) are disabled for objects while they are encrypted: pulls are served from the local disk.
+                </Show>
               </span>
               <Encrypting status={s()} />
             </void-stack>
@@ -235,7 +239,7 @@ function Backup(props: { client: Client; status: StorageStatus; changed: () => v
         <void-row>
           <void-row-text>
             <span>Hydrate missing local blobs</span>
-            <span data-void-type="caption">For recovery after the local disk was lost: fetches what is missing there from object storage.</span>
+            <span data-void-type="caption">Downloads missing blobs from object storage to restore the local disk.</span>
           </void-row-text>
           <Button size="sm" disabled={s().storage_mode !== 'dual'} onPress={() => setAsking('hydrate')}>
             Hydrate
@@ -247,7 +251,7 @@ function Backup(props: { client: Client; status: StorageStatus; changed: () => v
           <Notice color="info" title={q.queued_blobs === 0 ? 'No blob is missing on the local disk' : `Fetching ${blobs(q.queued_blobs, q.queued_bytes)}`}>
             {q.queued_blobs === 0
               ? 'There is nothing to fetch.'
-              : 'This goes on in the background. A fetch that fails is not repeated by itself: ask again until nothing is missing.'}
+              : 'Running in the background. If any downloads fail, run Hydrate again to retry remaining blobs.'}
           </Notice>
         )}
       </Show>

@@ -4,12 +4,13 @@
 export const REPOSITORY_TABS = ['images', 'pins', 'policy', 'storage'] as const;
 export type RepositoryTab = (typeof REPOSITORY_TABS)[number];
 
+export type AccessTab = 'grants' | 'keys';
+
 export type Place =
   | { view: 'registry' }
   | { view: 'namespace'; id: string }
   | { view: 'repository'; id: string; tab: RepositoryTab }
-  | { view: 'grants' }
-  | { view: 'keys' }
+  | { view: AccessTab }
   | { view: 'cleanup' }
   | { view: 'storage' };
 

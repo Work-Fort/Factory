@@ -5,9 +5,9 @@ import type { Client, Namespace, Repository } from './client';
 import { bytes, editBytes, moment, parseBytes, UNKNOWN } from './format';
 import { Link, NavContext } from './nav';
 import { createQuery } from './query';
-import { ActionDialog, Button, createList, createRefusals, DeleteDialog, ListTable, Text, Trouble } from './ui';
+import { ActionDialog, Button, createList, createRefusals, DeleteDialog, ListTable, MoreActions, Text, Trouble } from './ui';
 
-const QUOTA_HELP = 'Such as 500 MiB or 10 GiB. 0 uses the default of the service.';
+const QUOTA_HELP = 'Examples: 500 MiB, 10 GiB. Enter 0 to use the default quota.';
 const quotaError = (text: string) => (parseBytes(text) === undefined ? 'Enter a size, such as 10 GiB.' : undefined);
 
 /** Where the name of a namespace or repository is wrong, which the service calls by two names. */
@@ -59,7 +59,7 @@ export function Namespaces(props: { client: Client }) {
         list={list}
         label="Namespaces"
         search="Search namespaces"
-        empty="Images live in repositories, and those in namespaces. Make a namespace first."
+        empty="Create a namespace to organize your container repositories."
         head={
           <>
             <th data-stack="title">Name</th>
@@ -84,7 +84,7 @@ export function Namespaces(props: { client: Client }) {
         <CreateDialog
           title="New namespace"
           field="slug"
-          helper="Lowercase letters, digits and hyphens. It is the first part of an image's address."
+          helper="Lowercase letters, digits, and hyphens. Forms the first part of every image address."
           project
           create={(name, quota, key, project) => props.client.createNamespace(name, project, quota, key)}
           created={list.reload}
@@ -131,7 +131,7 @@ function CreateDialog(props: {
       <Show when={props.project}>
         <Text
           label="Project ID"
-          helper="Optional. Lets members of this Hive project be granted access as a group. It can't be changed later."
+          helper="Optional. Allows granting access to members of this Hive project as a group. Can't be changed later."
           error={refusals.at('project_id')}
           value={project()}
           onInput={refusals.edit('project_id', setProject)}
@@ -216,22 +216,17 @@ export function NamespaceView(props: { client: Client; id: string }) {
           <h2>{answer().data!.slug}</h2>
           <p>{used(answer().data!)} used</p>
           <void-actions>
-            <Button size="sm" variant="ghost" color="error" onPress={() => setAsking('delete')}>
-              Delete
-            </Button>
-            <Button size="sm" onPress={() => setAsking('edit')}>
-              Rename or change quota
-            </Button>
             <Button size="sm" variant="filled" onPress={() => setAsking('create')}>
               New repository
             </Button>
+            <MoreActions edit={() => setAsking('edit')} delete={() => setAsking('delete')} />
           </void-actions>
         </void-section-head>
         <ListTable
           list={list}
           label="Repositories"
           search="Search repositories"
-          empty="Pushing doesn't make a repository. Make one here first."
+          empty="Create a repository here before pushing images to it."
           head={
             <>
               <th data-stack="title">Repository</th>
@@ -255,7 +250,7 @@ export function NamespaceView(props: { client: Client; id: string }) {
             <CreateDialog
               title={`New repository in ${answer().data!.slug}`}
               field="name"
-              helper="Such as api or tools/lint."
+              helper="Examples: api, tools/lint."
               create={(name, quota, key) => props.client.createRepository(props.id, name, quota, key)}
               created={list.reload}
               onClose={close}
@@ -265,7 +260,7 @@ export function NamespaceView(props: { client: Client; id: string }) {
             <EditDialog
               title="Change the namespace"
               field="slug"
-              warning="Renaming changes the address of every image in it. Clients that use the old one fail."
+              warning="Renaming changes every image address in this namespace. Clients using the old address will fail."
               name={answer().data!.slug}
               quota={answer().data!.quota_bytes}
               save={(slug, quota) => props.client.updateNamespace(props.id, { slug, quota_bytes: quota })}
@@ -282,7 +277,7 @@ export function NamespaceView(props: { client: Client; id: string }) {
               }}
               onClose={close}
             >
-              This also deletes the grants on it. It is refused while there are repositories in it.
+              Deletes this namespace and its grants. Fails if the namespace still contains repositories.
             </DeleteDialog>
           </Match>
         </Switch>

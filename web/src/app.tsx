@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createEffect, createSignal, Match, onCleanup, Switch } from 'solid-js';
-import { Grants, Keys } from './access';
+import { Access } from './access';
 import { Cleanup } from './cleanup';
 import type { Client } from './client';
 import { Link, NavContext, type Nav } from './nav';
@@ -43,7 +43,11 @@ export function App(props: { client: Client; fort?: string; route?: string }) {
     const p = place();
     return p.view === 'repository' ? p.tab : 'images';
   };
-  const section = () => (['registry', 'namespace', 'repository'].includes(view()) ? 'registry' : view());
+  const access = () => {
+    const v = view();
+    return v === 'grants' || v === 'keys' ? v : undefined;
+  };
+  const section = () => (['registry', 'namespace', 'repository'].includes(view()) ? 'registry' : access() ? 'access' : view());
   // On a phone the links scroll sideways, and the current one may be out of sight.
   let links: HTMLElement | undefined;
   createEffect(section, () => {
@@ -57,7 +61,7 @@ export function App(props: { client: Client; fort?: string; route?: string }) {
       <void-page width="wide">
         <void-page-head>
           <h1>Factory</h1>
-          <p>Container images, who may use them, and where they are stored.</p>
+          <p>Manage container images, access, and storage.</p>
         </void-page-head>
         <nav aria-label="Factory" ref={(el: HTMLElement) => (links = el)}>
           <void-scroll-area orientation="horizontal">
@@ -65,17 +69,14 @@ export function App(props: { client: Client; fort?: string; route?: string }) {
               <Link to={{ view: 'registry' }} current={section() === 'registry'}>
                 Registry
               </Link>
-              <Link to={{ view: 'grants' }} current={view() === 'grants'}>
-                Grants
-              </Link>
-              <Link to={{ view: 'keys' }} current={view() === 'keys'}>
-                API keys
+              <Link to={{ view: 'grants' }} current={section() === 'access'}>
+                Access
               </Link>
               <Link to={{ view: 'cleanup' }} current={view() === 'cleanup'}>
                 Clean up
               </Link>
               <Link to={{ view: 'storage' }} current={view() === 'storage'}>
-                Storage and backup
+                Storage
               </Link>
             </void-nav-links>
           </void-scroll-area>
@@ -90,11 +91,8 @@ export function App(props: { client: Client; fort?: string; route?: string }) {
           <Match when={view() === 'repository'}>
             <RepositoryView client={props.client} id={id()} tab={tab()} />
           </Match>
-          <Match when={view() === 'grants'}>
-            <Grants client={props.client} />
-          </Match>
-          <Match when={view() === 'keys'}>
-            <Keys client={props.client} />
+          <Match when={section() === 'access'}>
+            <Access client={props.client} tab={access() ?? 'grants'} />
           </Match>
           <Match when={view() === 'cleanup'}>
             <Cleanup client={props.client} />
