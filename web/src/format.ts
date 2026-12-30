@@ -68,3 +68,6 @@ export function shortDigest(digest: string): string {
 export function shortPrincipal(principal: string): string {
   return principal.replace(/^(key:key_[^-]{8}).+$/, '$1…');
 }
+
+/** A tag or pin name that fits on a phone: a long one keeps its start and its end. */
+export const shortName = (name: string): string => (name.length > 32 ? `${name.slice(0, 20)}…${name.slice(-11)}` : name);

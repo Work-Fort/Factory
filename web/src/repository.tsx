@@ -3,7 +3,7 @@ import { FactoryErrorCode, ImagePinKind, type ImageManifest, type ImagePin, type
 import { createSignal, For, Match, Show, Switch, useContext } from 'solid-js';
 import type { Client, Repository } from './client';
 import { on } from './events';
-import { bytes, moment, shortDigest, UNKNOWN } from './format';
+import { bytes, moment, shortDigest, shortName, UNKNOWN } from './format';
 import { Link, NavContext } from './nav';
 import { createQuery } from './query';
 import { EditDialog, used } from './registry';
@@ -166,11 +166,11 @@ function Mark(props: { of: ImageManifest['tags'][number] | ImageManifest['pins']
   const m = props.of;
   return 'pinName' in m ? (
     <void-badge size="sm" color="info" title={`Kept by the pin ${m.pinName}`}>
-      {kindName(m.kind)} pin: {m.pinName}
+      {kindName(m.kind)} pin: {shortName(m.pinName)}
     </void-badge>
   ) : (
     <void-badge size="sm" variant="outline" title={m.pullRef}>
-      {m.name}
+      {shortName(m.name)}
       {m.protected ? ' (immutable)' : ''}
     </void-badge>
   );
@@ -203,7 +203,10 @@ function Images(props: { client: Client; id: string }) {
         {(i: ImageManifest) => (
           <tr>
             <td>
-              <Marks image={i} />
+              {/* Actions right in a cell don't wrap, and tags can be long. */}
+              <div>
+                <Marks image={i} />
+              </div>
             </td>
             <td>
               <span data-void-type="code" title={i.digest}>

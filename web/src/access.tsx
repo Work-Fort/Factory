@@ -503,10 +503,12 @@ function KeyDialog(props: { client: Client; made: (key: APIKey) => void; onClose
         value={expires()}
         onInput={refusals.edit('expires_at', setExpires)}
       />
-      <void-checkbox prop:checked={personal()} ref={on<{ checked: boolean }>('void-change', (d) => setPersonal(d.checked))}>
-        Use my personal permissions
-      </void-checkbox>
-      <p>Leave unchecked to create a robot key with no permissions until you add grants.</p>
+      <void-stack>
+        <void-checkbox prop:checked={personal()} ref={on<{ checked: boolean }>('void-change', (d) => setPersonal(d.checked))}>
+          Use my personal permissions
+        </void-checkbox>
+        <span data-void-type="caption">Leave unchecked to create a robot key with no permissions until you add grants.</span>
+      </void-stack>
     </ActionDialog>
   );
 }

@@ -397,16 +397,19 @@ export function ListTable<T>(props: {
             </void-empty>
           }
         >
-          <void-table hoverable stack="" scrollable aria-label={props.label}>
-            <table>
-              <thead>
-                <tr>{props.head}</tr>
-              </thead>
-              <tbody>
-                <For each={data()!.items}>{(item) => props.children(item)}</For>
-              </tbody>
-            </table>
-          </void-table>
+          {/* Cells wrap. Only what can't, such as a very long tag, makes it scroll. */}
+          <void-scroll-area orientation="horizontal">
+            <void-table hoverable stack="48rem" aria-label={props.label}>
+              <table>
+                <thead>
+                  <tr>{props.head}</tr>
+                </thead>
+                <tbody>
+                  <For each={data()!.items}>{(item) => props.children(item)}</For>
+                </tbody>
+              </table>
+            </void-table>
+          </void-scroll-area>
         </Show>
         <Show when={props.list.pages() > 1}>
           <void-pagination
