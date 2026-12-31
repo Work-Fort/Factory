@@ -710,6 +710,47 @@ describe('the layout', () => {
     expect([...el.querySelectorAll('void-badge')].map((b) => b.textContent)).not.toContain('Replication stalled');
   });
 
+  it('TestAppUsesLeftSidebarShellWithFourNavLinksAndOutlineIcons', async () => {
+    const outline = (within: Element) => {
+      const drawn = [...within.querySelectorAll('svg')];
+      expect(drawn, words(within)).toHaveLength(1);
+      const attributes = ['aria-hidden', 'fill', 'stroke', 'stroke-width'].map((name) => drawn[0]!.getAttribute(name));
+      expect(attributes).toEqual(['true', 'none', 'currentColor', 'var(--void-icon-stroke-width)']);
+      return drawn[0]!.innerHTML;
+    };
+    const current = () => links().filter((a) => a.getAttribute('aria-current') === 'page').map(words);
+    for (const [route, section] of [
+      ['', 'Registry'],
+      ['/namespaces/ns_1', 'Registry'],
+      ['/repositories/img_1', 'Registry'],
+      ['/grants', 'Access'],
+      ['/keys', 'Access'],
+      ['/cleanup', 'Clean up'],
+      ['/storage', 'Storage'],
+    ] as const) {
+      unmount(el);
+      await open(route);
+      expect(current(), route).toEqual([section]);
+    }
+
+    const shell = el.querySelector(':scope > void-shell[nav="side"]')!;
+    expect([...shell.children].map((e) => e.localName)).toEqual(['void-sidebar', 'main']);
+    const brand = shell.querySelector(':scope > void-sidebar > void-brand')!;
+    expect(words(brand)).toBe('Factory');
+    const list = shell.querySelector(':scope > void-sidebar > nav[aria-label="Factory"] > void-nav-links')!;
+    expect([...list.children]).toEqual(links());
+    expect(links().map(words)).toEqual(['Registry', 'Access', 'Clean up', 'Storage']);
+    expect(new Set([brand, ...links()].map(outline)).size).toBe(5); // each its own
+    expect(shell.querySelector(':scope > main > void-page')!.getAttribute('width')).toBe('full');
+    // The brand and the heading of the view stand in for the old head and row.
+    expect(el.querySelector('void-page-head, void-page nav, void-scroll-area > void-nav-links')).toBeNull();
+
+    links()[1]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(current()).toEqual(['Access']);
+    expect(window.location.pathname).toBe('/forts/home/factory/grants');
+  });
+
   it('TestTopNavHasAtMostFourLinksAndRoutesGrantsAndKeys', async () => {
     await open('/grants');
     expect(links().map(words)).toEqual(['Registry', 'Access', 'Clean up', 'Storage']);
