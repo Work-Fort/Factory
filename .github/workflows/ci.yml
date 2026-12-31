@@ -6,6 +6,12 @@ on:
     branches: [master]
   pull_request:
 
+# A newer push to the same PR or branch cancels the run it supersedes, so stale
+# runs don't hold up the shared runner queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
