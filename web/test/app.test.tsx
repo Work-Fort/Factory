@@ -701,6 +701,15 @@ describe('the layout', () => {
   const menuButton = () => el.querySelector('void-dropdown-menu-trigger > void-button[aria-label="More actions"]');
   const choose = (name: string) => send(items().find((i) => words(i) === name)!, 'void-select', { value: '' });
 
+  it('TestDesignGuideFullWidthPageAndStorageStateElement', async () => {
+    now = status({ stalled: true });
+    await open('/storage');
+    expect(el.querySelector('void-page')!.getAttribute('width')).toBe('full');
+    const stalled = [...el.querySelectorAll('void-state')].filter((s) => s.textContent === 'Replication stalled');
+    expect(stalled.map((s) => s.getAttribute('color'))).toEqual(['error']);
+    expect([...el.querySelectorAll('void-badge')].map((b) => b.textContent)).not.toContain('Replication stalled');
+  });
+
   it('TestTopNavHasAtMostFourLinksAndRoutesGrantsAndKeys', async () => {
     await open('/grants');
     expect(links().map(words)).toEqual(['Registry', 'Access', 'Clean up', 'Storage']);
@@ -809,13 +818,13 @@ describe('the used storage', () => {
     const created_at = '2026-12-01T00:00:00Z';
     // One of each: used, quota, the text of the cell, the percentage and the color.
     const cases: [number | undefined, number, string, string?, string?][] = [
-      [5 * GiB, 20 * GiB, '5 GiB of 20 GiB', '25%', 'info'],
-      [749, 1000, '749 B of 1000 B', '75%', 'info'], // the share counts, not how it is rounded
+      [5 * GiB, 20 * GiB, '5 GiB of 20 GiB', '25%', 'default'],
+      [749, 1000, '749 B of 1000 B', '75%', 'default'], // the share counts, not how it is rounded
       [15 * GiB, 20 * GiB, '15 GiB of 20 GiB', '75%', 'warning'],
       [899, 1000, '899 B of 1000 B', '90%', 'warning'],
       [18 * GiB, 20 * GiB, '18 GiB of 20 GiB', '90%', 'error'],
       [30 * GiB, 20 * GiB, '30 GiB of 20 GiB', '150%', 'error'],
-      [0, 20 * GiB, '0 B of 20 GiB', '0%', 'info'],
+      [0, 20 * GiB, '0 B of 20 GiB', '0%', 'default'],
       [612 * 1024 ** 2, 0, '612 MiB (default quota)'],
       [undefined, 20 * GiB, '—'],
     ];
@@ -962,6 +971,76 @@ describe('the quick view of a namespace', () => {
     expect(toggle('Collapse team-1')).toBe(before); // the same row, so the focus stays
   });
 
+  it('TestNamespacesTableSortingKeepsExpandedQuickViewPaired', async () => {
+    const usual = answer;
+    const unsorted = [
+      { ...namespace(2), used_bytes: 5 * GiB },
+      { ...namespace(10), used_bytes: 9 * GiB, project_id: 'prj_b', created_at: '2026-12-03T00:00:00Z' },
+      { ...namespace(1), used_bytes: GiB, project_id: 'prj_a', created_at: '2026-12-02T00:00:00Z' },
+    ];
+    answer = (call) => (call.path.split('?')[0] === '/namespaces' ? { namespaces: unsorted } : usual(call));
+    await open('');
+    const table = el.querySelector('void-table[aria-label="Namespaces"]')!;
+    const rows = () => [...table.querySelectorAll(':scope > table > tbody > tr')].map((r) => r.id || words(r.querySelector('a')!));
+    const sort = (column: string, direction: string) => send(table, 'void-sort', { column, direction });
+    const state = () => [table.getAttribute('sort'), table.getAttribute('sort-direction')];
+
+    // Voidable makes the buttons and arrows, and leaves the rows to this page.
+    expect(table.hasAttribute('manual')).toBe(true);
+    expect([...table.querySelectorAll('th')].map((h) => [h.dataset.key, h.dataset.sort])).toEqual([
+      ['name', ''],
+      ['project', ''],
+      ['used', 'number'],
+      ['created', 'date'],
+    ]);
+    expect([...table.querySelectorAll('td[data-sort-value]')].slice(0, 2).map((c) => c.getAttribute('data-sort-value'))).toEqual([String(5 * GiB), created_at]);
+
+    await flipRow('Expand team-1');
+    const opened = view('ns_1');
+    expect(rows()).toEqual(['team-2', 'team-10', 'team-1', 'quick-view-ns_1']);
+
+    await sort('used', 'descending');
+    expect(rows()).toEqual(['team-10', 'team-2', 'team-1', 'quick-view-ns_1']);
+    expect(state()).toEqual(['used', 'descending']);
+    await sort('name', 'ascending');
+    expect(rows()).toEqual(['team-1', 'quick-view-ns_1', 'team-2', 'team-10']);
+    expect(state()).toEqual(['name', 'ascending']);
+    await sort('created', 'descending');
+    expect(rows()).toEqual(['team-10', 'team-1', 'quick-view-ns_1', 'team-2']);
+    // Without a project comes last, whichever way.
+    await sort('project', 'ascending');
+    expect(rows()).toEqual(['team-1', 'quick-view-ns_1', 'team-10', 'team-2']);
+    await sort('project', 'descending');
+    expect(rows()).toEqual(['team-10', 'team-1', 'quick-view-ns_1', 'team-2']);
+    await sort('project', 'none');
+    expect(rows()).toEqual(['team-2', 'team-10', 'team-1', 'quick-view-ns_1']);
+    expect(state()).toEqual([null, null]);
+
+    expect(view('ns_1')).toBe(opened); // moved, not made again
+    expect(asked()).toHaveLength(1);
+  });
+
+  it('has names that are links without an underline, apart from the button, and exact values in the code type', async () => {
+    const usual = answer;
+    answer = (call) => (call.path === '/namespaces/ns_1' ? namespace(1) : usual(call));
+    await open('');
+    await flipRow('Expand team-1');
+    const plain = (within: Element, name: string) => [...within.querySelectorAll('void-row-text > a')].some((a) => words(a) === name);
+    expect(plain(el, 'team-1')).toBe(true);
+    expect(toggle('Collapse team-1').closest('void-row-text')).toBeNull();
+    expect(toggle('Collapse team-1').parentElement!.matches('void-cluster[gap="tight"]')).toBe(true);
+    expect(plain(view('ns_1')!, 'api-1')).toBe(true);
+    expect(view('ns_1')!.querySelector('void-table')!.hasAttribute('hoverable')).toBe(true);
+    const row = toggle('Collapse team-1').closest('tr')!;
+    expect(words(row.children[1]!.querySelector('[data-void-type="code"]')!)).toBe('prj_1');
+    expect(row.children[3]!.querySelector('[data-void-type="code"]')).not.toBeNull();
+    unmount(el);
+
+    await open('/namespaces/ns_1');
+    expect(plain(el, 'api-1')).toBe(true);
+    expect(words(el.querySelector('void-section-head [data-void-type="code"]')!)).toBe('ns_1');
+  });
+
   it('can be asked for again when that fails', async () => {
     repositories.ns_1 = [503, { message: 'busy' }];
     await open('');
@@ -990,6 +1069,9 @@ describe('the quick view of a namespace', () => {
     expect(create.getAttribute('size')).toBe('md');
     expect(create.getAttribute('variant')).toBe('filled');
     expect(create.getAttribute('color')).toBe('default');
+    // Its label is in the middle: void-actions centres it, and its line has room for the letters.
+    expect(create.parentElement!.matches('void-actions')).toBe(true);
+    expect(create.parentElement!.style.getPropertyValue('--void-leading-tight')).toBe('var(--void-leading-normal)');
   });
 
   it('has an overview above it, without what only an admin may know', async () => {

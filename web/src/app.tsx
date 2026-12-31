@@ -58,7 +58,7 @@ export function App(props: { client: Client; fort?: string; route?: string }) {
   });
   return (
     <NavContext value={nav}>
-      <void-page width="wide">
+      <void-page width="full">
         <void-page-head>
           <h1>Factory</h1>
           <p>Manage container images, access, and storage.</p>
