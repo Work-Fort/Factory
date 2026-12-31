@@ -6,7 +6,7 @@ import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { FactoryErrorCode } from '@workfort/proto';
 import { APIError, type Client, type Page, type PageRequest } from './client';
 import { on } from './events';
-import { shortPrincipal } from './format';
+import { bytes, shortPrincipal, UNKNOWN } from './format';
 import { createQuery, type Answer } from './query';
 
 export type Color = 'default' | 'error' | 'warning' | 'success' | 'info';
@@ -300,6 +300,45 @@ export function DeleteDialog(props: { what: string; action?: string; run: () => 
     <ActionDialog title={`${props.action ?? 'Delete'} ${props.what}?`} action={props.action ?? 'Delete'} color="error" run={props.run} onClose={props.onClose}>
       <p>{props.children}</p>
     </ActionDialog>
+  );
+}
+
+/**
+ * How much of its quota a namespace or repository uses. The head of its own
+ * page says it in a sentence; a cell has the percentage at the end, as a
+ * caption. The bars are equally long, so that those in a column compare.
+ */
+export function QuotaUsage(props: { of: { used_bytes?: number; quota_bytes?: number }; head?: boolean }) {
+  const used = () => props.of.used_bytes ?? 0;
+  const quota = () => props.of.quota_bytes ?? 0;
+  const share = () => used() / quota();
+  const percent = () => `${Math.round(share() * 100)}%`;
+  const color = (): Color => (share() >= 0.9 ? 'error' : share() >= 0.75 ? 'warning' : 'info');
+  return (
+    <Show when={props.of.used_bytes !== undefined} fallback={UNKNOWN}>
+      <Show when={quota() > 0} fallback={`${bytes(used())} ${props.head ? 'used ' : ''}(default quota)`}>
+        <void-stack gap="tight" style={{ 'max-width': props.head ? '20rem' : '12rem' }}>
+          <Show
+            when={props.head}
+            fallback={
+              <void-cluster justify="between" gap="tight">
+                <span>{`${bytes(used())} of ${bytes(quota())}`}</span>
+                <span data-void-type="caption">{percent()}</span>
+              </void-cluster>
+            }
+          >
+            <span>{`${bytes(used())} of ${bytes(quota())} used (${percent()})`}</span>
+          </Show>
+          <void-progress
+            size="sm"
+            color={color()}
+            aria-label={`Storage used: ${bytes(used())} of ${bytes(quota())} (${percent()})`}
+            prop:max={quota()}
+            prop:value={Math.min(used(), quota())}
+          />
+        </void-stack>
+      </Show>
+    </Show>
   );
 }
 

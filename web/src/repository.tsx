@@ -6,10 +6,10 @@ import { on } from './events';
 import { bytes, moment, shortDigest, shortName, UNKNOWN } from './format';
 import { Link, NavContext } from './nav';
 import { createQuery } from './query';
-import { EditDialog, used } from './registry';
+import { EditDialog } from './registry';
 import { StorageTab } from './retention';
 import type { RepositoryTab } from './route';
-import { ActionDialog, Button, Choice, createList, createRefusals, DeleteDialog, ListTable, MoreActions, Notice, problem, Text, Trouble, Who } from './ui';
+import { ActionDialog, Button, Choice, createList, createRefusals, DeleteDialog, ListTable, MoreActions, Notice, problem, QuotaUsage, Text, Trouble, Who } from './ui';
 
 const KINDS = [
   { value: String(ImagePinKind.DEPLOYED), label: 'Deployed' },
@@ -46,7 +46,9 @@ export function RepositoryView(props: { client: Client; id: string; tab: Reposit
       <Show when={answer().data}>
         <void-section-head>
           <h2>{repo().full_name}</h2>
-          <p>{used(repo())} used</p>
+          <p>
+            <QuotaUsage of={repo()} head />
+          </p>
           <void-actions>
             <Button size="sm" onPress={() => setAsking('edit')}>
               Rename or change quota

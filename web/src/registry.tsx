@@ -2,10 +2,10 @@
 import { FactoryErrorCode } from '@workfort/proto';
 import { createSignal, Match, Show, Switch, useContext } from 'solid-js';
 import type { Client, Namespace, Repository } from './client';
-import { bytes, editBytes, moment, parseBytes, UNKNOWN } from './format';
+import { editBytes, moment, parseBytes, UNKNOWN } from './format';
 import { Link, NavContext } from './nav';
 import { createQuery } from './query';
-import { ActionDialog, Button, createList, createRefusals, DeleteDialog, ListTable, MoreActions, Text, Trouble } from './ui';
+import { ActionDialog, Button, createList, createRefusals, DeleteDialog, ListTable, MoreActions, QuotaUsage, Text, Trouble } from './ui';
 
 const QUOTA_HELP = 'Examples: 500 MiB, 10 GiB. Enter 0 to use the default quota.';
 const quotaError = (text: string) => (parseBytes(text) === undefined ? 'Enter a size, such as 10 GiB.' : undefined);
@@ -34,11 +34,6 @@ const nameRefusals = (field: NameField, name: () => string) =>
     { [FactoryErrorCode.ALREADY_EXISTS]: { field, words: 'This name is taken.' } },
   );
 
-function used(of: { used_bytes?: number; quota_bytes?: number }): string {
-  if (of.used_bytes === undefined) return UNKNOWN;
-  return `${bytes(of.used_bytes)} of ${of.quota_bytes ? bytes(of.quota_bytes) : 'the default quota'}`;
-}
-
 export function Namespaces(props: { client: Client }) {
   const list = createList(
     () => 'namespaces',
@@ -64,7 +59,7 @@ export function Namespaces(props: { client: Client }) {
           <>
             <th data-stack="title">Name</th>
             <th>Project</th>
-            <th data-align="end">Used</th>
+            <th>Used</th>
             <th>Created</th>
           </>
         }
@@ -75,7 +70,9 @@ export function Namespaces(props: { client: Client }) {
               <Link to={{ view: 'namespace', id: n.namespace_id }}>{n.slug}</Link>
             </td>
             <td>{n.project_id || UNKNOWN}</td>
-            <td data-align="end">{used(n)}</td>
+            <td>
+              <QuotaUsage of={n} />
+            </td>
             <td>{moment(n.created_at)}</td>
           </tr>
         )}
@@ -214,7 +211,9 @@ export function NamespaceView(props: { client: Client; id: string }) {
       <Show when={answer().data}>
         <void-section-head>
           <h2>{answer().data!.slug}</h2>
-          <p>{used(answer().data!)} used</p>
+          <p>
+            <QuotaUsage of={answer().data!} head />
+          </p>
           <void-actions>
             <Button size="sm" variant="filled" onPress={() => setAsking('create')}>
               New repository
@@ -230,7 +229,7 @@ export function NamespaceView(props: { client: Client; id: string }) {
           head={
             <>
               <th data-stack="title">Repository</th>
-              <th data-align="end">Used</th>
+              <th>Used</th>
               <th>Created</th>
             </>
           }
@@ -240,7 +239,9 @@ export function NamespaceView(props: { client: Client; id: string }) {
               <td>
                 <Link to={{ view: 'repository', id: r.image_repo_id, tab: 'images' }}>{r.name}</Link>
               </td>
-              <td data-align="end">{used(r)}</td>
+              <td>
+                <QuotaUsage of={r} />
+              </td>
               <td>{moment(r.created_at)}</td>
             </tr>
           )}
@@ -286,4 +287,4 @@ export function NamespaceView(props: { client: Client; id: string }) {
   );
 }
 
-export { EditDialog, used };
+export { EditDialog };
