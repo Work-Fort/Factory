@@ -313,7 +313,7 @@ export function QuotaUsage(props: { of: { used_bytes?: number; quota_bytes?: num
   const quota = () => props.of.quota_bytes ?? 0;
   const share = () => used() / quota();
   const percent = () => `${Math.round(share() * 100)}%`;
-  const color = (): Color => (share() >= 0.9 ? 'error' : share() >= 0.75 ? 'warning' : 'info');
+  const color = (): Color => (share() >= 0.9 ? 'error' : share() >= 0.75 ? 'warning' : 'default');
   return (
     <Show when={props.of.used_bytes !== undefined} fallback={UNKNOWN}>
       <Show when={quota() > 0} fallback={`${bytes(used())} ${props.head ? 'used ' : ''}(default quota)`}>
@@ -427,6 +427,29 @@ export function Search(props: { label: string; onSearch: (q: string) => void }) 
  */
 type Rows<T> = { by?: undefined; children: (item: T) => JSX.Element } | { by: (item: T) => string; children: (item: () => T) => JSX.Element };
 
+/** What each column that can be sorted is sorted by, under its `data-key`. */
+export type Sorts<T> = Record<string, (item: T) => string | number | undefined>;
+
+interface Sorting {
+  column: string;
+  direction: 'ascending' | 'descending' | 'none';
+}
+
+const collator = new Intl.Collator(undefined, { numeric: true });
+
+/** The items in the order that was asked for. Those without a value come last either way. */
+function sorted<T>(items: T[], sorts: Sorts<T> | undefined, by: Sorting | undefined): T[] {
+  const value = by && by.direction !== 'none' ? sorts?.[by.column] : undefined;
+  if (!value) return items;
+  const sign = by!.direction === 'descending' ? -1 : 1;
+  return [...items].sort((one, other) => {
+    const [a, b] = [value(one), value(other)];
+    const [noA, noB] = [a === undefined || a === '', b === undefined || b === ''];
+    if (noA || noB) return Number(noA) - Number(noB);
+    return sign * (typeof a === 'number' && typeof b === 'number' ? a - b : collator.compare(String(a), String(b)));
+  });
+}
+
 /** The table of a list, with its search and pages. */
 export function ListTable<T>(props: {
   list: List<T>;
@@ -437,24 +460,30 @@ export function ListTable<T>(props: {
   /** Shown when there is nothing, not even without a search. */
   empty: string;
   head: JSX.Element;
+  /** Sorts the page that is shown: the service has no order to ask for. */
+  sorts?: Sorts<T>;
 } & Rows<T>) {
   const data = () => props.list.answer().data;
+  const [sorting, setSorting] = createSignal<Sorting | undefined>(undefined);
+  const sort = () => (sorting()?.direction === 'none' ? undefined : sorting());
+  const items = createMemo(() => sorted(data()?.items ?? [], props.sorts, sort()));
   const rows = () => {
     if (props.by) {
       const { by, children } = props;
       return (
-        <For each={data()!.items} keyed={by}>
+        <For each={items()} keyed={by}>
           {(item) => children(item)}
         </For>
       );
     }
     const { children } = props;
-    return <For each={data()!.items}>{(item) => children(item)}</For>;
+    return <For each={items()}>{(item) => children(item)}</For>;
   };
   return (
     <void-stack>
       <Show when={props.action} fallback={<Search label={props.search} onSearch={props.list.search} />}>
-        <void-actions>
+        {/* A button's own line is a little lower than its letters, which puts them a pixel high. */}
+        <void-actions style={{ '--void-leading-tight': 'var(--void-leading-normal)' }}>
           <div style={{ flex: '1 1 10rem', 'min-width': '0' }}>
             <Search label={props.search} onSearch={props.list.search} />
           </div>
@@ -479,7 +508,16 @@ export function ListTable<T>(props: {
         >
           {/* Cells wrap. Only what can't, such as a very long tag, makes it scroll. */}
           <void-scroll-area orientation="horizontal">
-            <void-table hoverable stack="48rem" aria-label={props.label}>
+            {/* The table would move single rows, and so part one from what is open below it. */}
+            <void-table
+              hoverable
+              stack="48rem"
+              aria-label={props.label}
+              manual={props.sorts !== undefined}
+              sort={sort()?.column}
+              sort-direction={sort()?.direction}
+              ref={on<Sorting>('void-sort', (d) => setSorting(d))}
+            >
               <table>
                 <thead>
                   <tr>{props.head}</tr>

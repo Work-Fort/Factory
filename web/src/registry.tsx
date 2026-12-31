@@ -7,7 +7,7 @@ import { on } from './events';
 import { bytes, count, editBytes, moment, parseBytes, UNKNOWN } from './format';
 import { Link, NavContext } from './nav';
 import { createQuery } from './query';
-import { ActionDialog, Button, createList, createRefusals, DeleteDialog, ListTable, MoreActions, QuotaUsage, Text, Trouble } from './ui';
+import { ActionDialog, Button, createList, createRefusals, DeleteDialog, ListTable, MoreActions, QuotaUsage, type Sorts, Text, Trouble } from './ui';
 
 const QUOTA_HELP = 'Examples: 500 MiB, 10 GiB. Enter 0 to use the default quota.';
 const quotaError = (text: string) => (parseBytes(text) === undefined ? 'Enter a size, such as 10 GiB.' : undefined);
@@ -41,6 +41,14 @@ interface Adding {
   namespace: Namespace;
   created: () => void;
 }
+
+/** What the columns of the namespaces are sorted by. */
+const NAMESPACE_SORTS: Sorts<Namespace> = {
+  name: (n) => n.slug,
+  project: (n) => n.project_id,
+  used: (n) => n.used_bytes ?? -1,
+  created: (n) => (n.created_at ? Date.parse(n.created_at) : undefined),
+};
 
 export function Namespaces(props: { client: Client }) {
   const { answer: storage } = createQuery(
@@ -79,13 +87,22 @@ export function Namespaces(props: { client: Client }) {
           empty="Create a namespace to organize your container repositories."
           head={
             <>
-              <th data-stack="title">Name</th>
-              <th>Project</th>
-              <th>Used</th>
-              <th>Created</th>
+              <th data-stack="title" data-key="name" data-sort>
+                Name
+              </th>
+              <th data-key="project" data-sort>
+                Project
+              </th>
+              <th data-key="used" data-sort="number">
+                Used
+              </th>
+              <th data-key="created" data-sort="date">
+                Created
+              </th>
             </>
           }
           by={(n: Namespace) => n.namespace_id}
+          sorts={NAMESPACE_SORTS}
         >
           {(n: () => Namespace) => <NamespaceRow client={props.client} of={n()} add={setAdding} changed={list.reload} />}
         </ListTable>
@@ -133,7 +150,7 @@ function Figure(props: { label: string; value: string }) {
 
 /** A value to be read exactly, such as an ID or a time. */
 function Exact(props: { children: JSX.Element }) {
-  return <span style={{ 'font-family': 'var(--void-font-mono)' }}>{props.children}</span>;
+  return <span data-void-type="code">{props.children}</span>;
 }
 
 const QUICK_VIEW_SIZE = 10;
@@ -148,7 +165,7 @@ function NamespaceRow(props: { client: Client; of: Namespace; add: (to: Adding) 
     <>
       <tr>
         <td>
-          <void-cluster>
+          <void-cluster gap="tight">
             <void-button
               size="sm"
               variant="ghost"
@@ -161,16 +178,18 @@ function NamespaceRow(props: { client: Client; of: Namespace; add: (to: Adding) 
                 <path d={open() ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
               </svg>
             </void-button>
-            <Link to={{ view: 'namespace', id: props.of.namespace_id }}>{props.of.slug}</Link>
+            <void-row-text>
+              <Link to={{ view: 'namespace', id: props.of.namespace_id }}>{props.of.slug}</Link>
+            </void-row-text>
           </void-cluster>
         </td>
         <td>
           <Exact>{props.of.project_id || UNKNOWN}</Exact>
         </td>
-        <td>
+        <td data-sort-value={String(props.of.used_bytes ?? -1)}>
           <QuotaUsage of={props.of} />
         </td>
-        <td>
+        <td data-sort-value={props.of.created_at ?? ''}>
           <Exact>{moment(props.of.created_at)}</Exact>
         </td>
       </tr>
@@ -229,7 +248,7 @@ function QuickView(props: { client: Client; of: Namespace; add: (to: Adding) => 
       </Show>
       <Show when={answer().data}>
         <Show when={answer().data!.items.length > 0} fallback={<p>No repositories yet.</p>}>
-          <void-table compact stack="48rem" aria-label={`Repositories in ${props.of.slug}`}>
+          <void-table compact hoverable stack="48rem" aria-label={`Repositories in ${props.of.slug}`}>
             <table>
               <thead>
                 <tr>
@@ -243,7 +262,9 @@ function QuickView(props: { client: Client; of: Namespace; add: (to: Adding) => 
                   {(r: Repository) => (
                     <tr>
                       <td>
-                        <Link to={{ view: 'repository', id: r.image_repo_id, tab: 'images' }}>{r.name}</Link>
+                        <void-row-text>
+                          <Link to={{ view: 'repository', id: r.image_repo_id, tab: 'images' }}>{r.name}</Link>
+                        </void-row-text>
                       </td>
                       <td>
                         <QuotaUsage of={r} />
@@ -429,7 +450,9 @@ export function NamespaceView(props: { client: Client; id: string }) {
           {(r: Repository) => (
             <tr>
               <td>
-                <Link to={{ view: 'repository', id: r.image_repo_id, tab: 'images' }}>{r.name}</Link>
+                <void-row-text>
+                  <Link to={{ view: 'repository', id: r.image_repo_id, tab: 'images' }}>{r.name}</Link>
+                </void-row-text>
               </td>
               <td>
                 <QuotaUsage of={r} />

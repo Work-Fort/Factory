@@ -85,7 +85,7 @@ function Status(props: { status: StorageStatus }) {
           <h2>Status</h2>
           <Switch fallback={<void-state color="success">Up to date</void-state>}>
             <Match when={s().stalled}>
-              <void-badge color="error">Replication stalled</void-badge>
+              <void-state color="error">Replication stalled</void-state>
             </Match>
             <Match when={s().pending_blobs > 0}>
               <void-state color="info" pulse>
