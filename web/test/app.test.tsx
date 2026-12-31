@@ -871,6 +871,120 @@ describe('the used storage', () => {
   });
 });
 
+describe('the quick view of a namespace', () => {
+  const GiB = 1024 ** 3;
+  const created_at = '2026-12-01T00:00:00Z';
+  const namespace = (n: number) => ({ namespace_id: `ns_${n}`, slug: `team-${n}`, quota_bytes: 10 * GiB, used_bytes: n * GiB, created_at });
+  const repository = (n: number) => ({ image_repo_id: `img_${n}`, namespace_id: 'ns_1', name: `api-${n}`, full_name: `team-1/api-${n}`, quota_bytes: 4 * GiB, used_bytes: GiB, created_at });
+  let repositories: Record<string, unknown>;
+  let used: number;
+
+  beforeEach(() => {
+    used = GiB;
+    repositories = { ns_1: { repositories: [repository(1), repository(2)], next_page_token: 'more' }, ns_2: {}, ns_3: {} };
+    const usual = answer;
+    answer = (call) => {
+      const path = call.path.split('?')[0]!;
+      if (path === '/namespaces') return { namespaces: [{ ...namespace(1), project_id: 'prj_1', used_bytes: used }, namespace(2), namespace(3)] };
+      const of = /^\/namespaces\/(\w+)\/repositories$/.exec(path)?.[1];
+      if (of && call.method === 'POST') return [201, repository(9)];
+      return of ? repositories[of] : usual(call);
+    };
+  });
+
+  const words = (e: Element) => e.textContent!.replace(/\s+/g, ' ').trim();
+  const asked = () => calls.filter((c) => c.method === 'GET' && /\/namespaces\/.*\/repositories/.test(c.path)).map((c) => c.path);
+  const toggle = (label: string) => {
+    const found = el.querySelector(`void-button[aria-label="${label}"]`);
+    if (!found) throw new Error(`no toggle ${label}`);
+    return found;
+  };
+  const flipRow = (label: string) => send(toggle(label), 'void-click');
+  const view = (id: string) => el.querySelector(`#quick-view-${id}`);
+  const link = (within: Element, name: string) => [...within.querySelectorAll('a')].find((a) => words(a) === name)?.getAttribute('href');
+  const fourAtMost = () => {
+    for (const r of el.querySelectorAll('void-actions, void-nav-links, void-tabs-list')) expect(r.children.length, words(r)).toBeLessThanOrEqual(4);
+  };
+
+  it('TestNamespaceRowExpandsInlineQuickViewLazilyAndRespectsFourControlLimit', async () => {
+    await open('');
+    expect(el.querySelectorAll('tbody tr')).toHaveLength(3);
+    expect(asked()).toEqual([]);
+    expect(toggle('Expand team-1').getAttribute('aria-expanded')).toBe('false');
+    fourAtMost();
+
+    await flipRow('Expand team-1');
+    expect(asked()).toEqual(['/namespaces/ns_1/repositories?page_size=10']);
+    expect(toggle('Collapse team-1').getAttribute('aria-expanded')).toBe('true');
+    expect(toggle('Collapse team-1').getAttribute('aria-controls')).toBe('quick-view-ns_1');
+    const quick = view('ns_1')!;
+    expect(words(quick.querySelector('dl')!)).toMatch(/ns_1.*prj_1.*1 GiB of 10 GiB/);
+    expect(words(quick.querySelector('h3')!)).toBe('Repositories');
+    expect(link(quick, 'api-1')).toBe('/forts/home/factory/repositories/img_1');
+    expect(link(quick, 'api-2')).toBe('/forts/home/factory/repositories/img_2');
+    expect([...quick.querySelectorAll('td td void-progress')].map((b) => b.getAttribute('aria-label'))).toEqual(
+      Array(2).fill('Storage used: 1 GiB of 4 GiB (25%)'),
+    );
+    expect(link(quick, 'Open namespace')).toBe('/forts/home/factory/namespaces/ns_1');
+    expect(link(quick, 'View all repositories')).toBe('/forts/home/factory/namespaces/ns_1');
+    expect(button('New repository', quick)).toBeTruthy();
+    fourAtMost();
+
+    await flipRow('Expand team-2');
+    expect(words(view('ns_2')!)).toContain('No repositories yet.');
+    expect(link(view('ns_2')!, 'View all repositories')).toBeUndefined();
+    expect(view('ns_1')).not.toBeNull(); // more than one can be open
+    fourAtMost();
+
+    await flipRow('Collapse team-1');
+    expect(view('ns_1')).toBeNull();
+    expect(toggle('Expand team-1').getAttribute('aria-expanded')).toBe('false');
+    expect(asked()).toHaveLength(2);
+  });
+
+  it('is up to date, and still open, once a repository is made in it', async () => {
+    await open('');
+    await flipRow('Expand team-1');
+    const before = toggle('Collapse team-1');
+    await press('New repository', view('ns_1')!);
+    expect(dialogText()).toContain('New repository in team-1');
+    await type('Name', 'api-9');
+    repositories.ns_1 = { repositories: [repository(1), repository(9)] };
+    used = 5 * GiB;
+    await submit();
+    expect(changes()).toEqual([['POST', '/namespaces/ns_1/repositories', { name: 'api-9', quota_bytes: 0, idempotency_key: expect.any(String) }]]);
+    expect(dialog()).toBeNull();
+    expect(link(view('ns_1')!, 'api-9')).toBe('/forts/home/factory/repositories/img_9');
+    expect(words(before.closest('tr')!)).toContain('5 GiB of 10 GiB');
+    expect(toggle('Collapse team-1')).toBe(before); // the same row, so the focus stays
+  });
+
+  it('can be asked for again when that fails', async () => {
+    repositories.ns_1 = [503, { message: 'busy' }];
+    await open('');
+    await flipRow('Expand team-1');
+    expect(words(view('ns_1')!)).toContain("Couldn't load repositories.");
+    expect(words(view('ns_1')!)).not.toContain('No repositories yet.');
+    repositories.ns_1 = { repositories: [repository(1)] };
+    await press('Try again', view('ns_1')!);
+    expect(words(view('ns_1')!)).not.toContain("Couldn't load repositories.");
+    expect(link(view('ns_1')!, 'api-1')).toBeTruthy();
+  });
+
+  it('has an overview above it, without what only an admin may know', async () => {
+    const figures = () => [...el.querySelectorAll('void-figure')].map(words);
+    await open('');
+    expect(figures()).toEqual(['Namespaces3', 'Storage used30 GiB', 'Total blobs30', 'Storage modeLocal disk, copied to object storage']);
+    unmount(el);
+
+    const usual = answer;
+    answer = (call) => (call.path === '/storage/status' ? [403, { message: 'only a service admin may do this' }] : usual(call));
+    await open('');
+    expect(figures()).toEqual(['Namespaces3']);
+    expect(el.querySelector('void-alert')).toBeNull();
+  });
+});
+
 describe('the Voidable packages', () => {
   it('TestVoidableVersionPinnedExact0821AndFieldHelpersUseChildElement', async () => {
     // Scope shares one copy of the components, so every remote pins the same one.

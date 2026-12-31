@@ -19,6 +19,8 @@ const MODES: { value: StorageMode; label: string }[] = [
   { value: 's3', label: 'Object storage only' },
 ];
 
+export const modeLabel = (mode: StorageMode): string => MODES.find((m) => m.value === mode)?.label ?? mode;
+
 const blobs = (n: number, size: number) => `${plural(n, 'blob')} (${bytes(size)})`;
 const backups = (n: number, size: number) => `${plural(n, 'encrypted backup')} (${bytes(size)})`;
 
@@ -99,7 +101,7 @@ function Status(props: { status: StorageStatus }) {
         </void-section-head>
         <void-description-list layout="grid" columns="4">
           <dl>
-            <Fact name="Storage mode" value={MODES.find((m) => m.value === s().storage_mode)?.label ?? s().storage_mode} />
+            <Fact name="Storage mode" value={modeLabel(s().storage_mode)} />
             <Fact name="All content" value={blobs(s().total_blobs, s().total_bytes)} />
             <Fact name="Encrypted in object storage" value={blobs(s().encrypted_blobs, s().encrypted_bytes)} />
             <Fact name="Plaintext in object storage" value={blobs(s().plaintext_remote_blobs, s().plaintext_remote_bytes)} />
