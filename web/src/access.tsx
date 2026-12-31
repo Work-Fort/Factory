@@ -96,7 +96,7 @@ function Grants(props: { client: Client }) {
             <td>
               <Where client={props.client} grant={g} />
             </td>
-            <td>{g.pin_prefix ? <span data-void-type="code">{g.pin_prefix}</span> : '—'}</td>
+            <td>{g.pin_prefix ? <span data-void-type="code">{g.pin_prefix}</span> : ''}</td>
             <td>
               <void-row-text>
                 <span>{moment(g.created_at)}</span>
@@ -385,7 +385,7 @@ function Keys(props: { client: Client }) {
       <Show when={made()} keyed>
         {(k: APIKey) => (
           <void-alert color="success">
-            <void-alert-title>{k.name} created — copy the key now</void-alert-title>
+            <void-alert-title>{k.name} created. Copy the key now</void-alert-title>
             <void-alert-description>
               <void-stack>
                 <span>This key won't be shown again. Grant permissions to principal {k.principal}.</span>
