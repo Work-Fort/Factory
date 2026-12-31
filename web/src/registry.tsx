@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { FactoryErrorCode } from '@workfort/proto';
-import type { JSX } from '@solidjs/web';
 import { createMemo, createSignal, For, Match, Show, Switch, useContext } from 'solid-js';
 import type { Client, Namespace, Repository, StorageStatus } from './client';
 import { on } from './events';
-import { bytes, count, editBytes, moment, parseBytes, UNKNOWN } from './format';
+import { bytes, count, editBytes, moment, parseBytes } from './format';
 import { Link, NavContext } from './nav';
 import { createQuery } from './query';
 import { ActionDialog, Button, createList, createRefusals, DeleteDialog, ListTable, MoreActions, QuotaUsage, type Sorts, Text, Trouble } from './ui';
@@ -131,7 +130,8 @@ export function Namespaces(props: { client: Client }) {
 function Overview(props: { namespaces: string | undefined; storage: StorageStatus | undefined }) {
   return (
     <void-figures columns="2">
-      <Figure label="Namespaces" value={props.namespaces ?? UNKNOWN} />
+      {/* A space that doesn't collapse keeps the line, so that nothing moves once the number is known. */}
+      <Figure label="Namespaces" value={props.namespaces ?? '\u00a0'} />
       <Show when={props.storage}>
         <Figure label="Storage used" value={bytes(props.storage!.total_bytes)} />
       </Show>
@@ -148,14 +148,26 @@ function Figure(props: { label: string; value: string }) {
   );
 }
 
-/** A value to be read exactly, such as an ID or a time. */
-function Exact(props: { children: JSX.Element }) {
-  return <span data-void-type="code">{props.children}</span>;
+/** A value to be read exactly, such as an ID or a time. Without one, its cell stays empty. */
+function Exact(props: { children: string | undefined }) {
+  return (
+    <Show when={props.children}>
+      <span data-void-type="code">{props.children}</span>
+    </Show>
+  );
 }
 
 const QUICK_VIEW_SIZE = 10;
 /** Keeps what is in the quick view clear of its edges: less so on a phone. */
 const QUICK_VIEW_PADDING = 'var(--void-space-6) clamp(var(--void-space-4), 4vw, var(--void-space-12)) var(--void-space-8)';
+
+/**
+ * The head of the table in the quick view. When the tables stack, the outer one
+ * lays this row out as one of its own, with a padding and a line around names
+ * that aren't shown. A margin counts only then, and brings the first repository
+ * closer to the buttons.
+ */
+const QUICK_VIEW_HEAD = { 'padding-block': '0', 'border-block-end': '0', 'margin-block-end': 'calc(var(--void-space-2) * -1)' };
 
 /** A namespace, and below it what is in it while it is expanded. */
 function NamespaceRow(props: { client: Client; of: Namespace; add: (to: Adding) => void; changed: () => void }) {
@@ -184,7 +196,7 @@ function NamespaceRow(props: { client: Client; of: Namespace; add: (to: Adding) 
           </void-cluster>
         </td>
         <td>
-          <Exact>{props.of.project_id || UNKNOWN}</Exact>
+          <Exact>{props.of.project_id}</Exact>
         </td>
         <td data-sort-value={String(props.of.used_bytes ?? -1)}>
           <QuotaUsage of={props.of} />
@@ -251,7 +263,7 @@ function QuickView(props: { client: Client; of: Namespace; add: (to: Adding) => 
           <void-table compact hoverable stack="48rem" aria-label={`Repositories in ${props.of.slug}`}>
             <table>
               <thead>
-                <tr>
+                <tr style={QUICK_VIEW_HEAD}>
                   <th data-stack="title">Repository</th>
                   <th>Used</th>
                   <th>Created</th>

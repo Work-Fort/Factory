@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-/** Shown for what isn't known, which is never the same as 0. */
-export const UNKNOWN = '—';
+/** Shown for what isn't known: nothing, which is never the same as 0. */
+export const UNKNOWN = '';
 
 const whole = new Intl.NumberFormat();
 const UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];

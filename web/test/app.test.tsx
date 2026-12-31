@@ -867,7 +867,7 @@ describe('the used storage', () => {
       [30 * GiB, 20 * GiB, '30 GiB of 20 GiB', '150%', 'error'],
       [0, 20 * GiB, '0 B of 20 GiB', '0%', 'default'],
       [612 * 1024 ** 2, 0, '612 MiB (default quota)'],
-      [undefined, 20 * GiB, '—'],
+      [undefined, 20 * GiB, ''],
     ];
     const of = (n: number) => ({ used_bytes: cases[n]![0], quota_bytes: cases[n]![1], created_at });
     const namespace = (n: number) => ({ namespace_id: `ns_${n}`, slug: `team-${n}`, ...of(n) });
@@ -913,7 +913,7 @@ describe('the used storage', () => {
         await open(`${kind}${n}`);
         const head = el.querySelector('void-section-head > p')!;
         const [used, quota, amount, percent] = cases[n]!;
-        expect(words(head)).toBe(used === undefined ? '—' : quota ? `${amount} used (${percent})` : '612 MiB used (default quota)');
+        expect(words(head)).toBe(used === undefined ? '' : quota ? `${amount} used (${percent})` : '612 MiB used (default quota)');
         check(head, n, `${kind}${n}`);
         unmount(el);
       }
@@ -1082,6 +1082,14 @@ describe('the quick view of a namespace', () => {
     expect(words(el.querySelector('void-section-head [data-void-type="code"]')!)).toBe('ns_1');
   });
 
+  it('leaves no room for the head of its table when that stacks', async () => {
+    await open('');
+    await flipRow('Expand team-1');
+    // jsdom has no layout. On a phone the outer table gives this row a padding and a line.
+    const { paddingBlock, borderBlockEnd } = view('ns_1')!.querySelector<HTMLElement>('thead tr')!.style;
+    expect([paddingBlock, borderBlockEnd].map((v) => parseFloat(v))).toEqual([0, 0]);
+  });
+
   it('can be asked for again when that fails', async () => {
     repositories.ns_1 = [503, { message: 'busy' }];
     await open('');
@@ -1126,6 +1134,45 @@ describe('the quick view of a namespace', () => {
     await open('');
     expect(figures()).toEqual(['Namespaces3']);
     expect(el.querySelector('void-alert')).toBeNull();
+  });
+});
+
+describe('what is missing', () => {
+  it('TestNoEmDashesInMissingTableValuesOrCopy', async () => {
+    const created_at = '2026-12-01T00:00:00Z';
+    const made = { key_id: 'k', name: 'robot', principal: 'key:k', created_by: 'user:admin', created_at };
+    answer = ({ method, path }) => {
+      if (path.startsWith('/namespaces')) return { namespaces: [{ namespace_id: 'ns_1', slug: 'library', created_at }] };
+      if (path.startsWith('/grants')) {
+        return { grants: [{ grant_id: 'gr_1', principal: 'user:kim', capability: 'registry:gc', created_by: 'user:admin', created_at }] };
+      }
+      if (path.startsWith('/api-keys')) return method === 'POST' ? [201, { ...made, key: 'secret' }] : { api_keys: [made] };
+      return {};
+    };
+    const cells = () => [...el.querySelector('tbody tr')!.children];
+
+    await open('');
+    expect(text()).toContain('library');
+    // Without so much as an element, so that a table that stacks can leave them out.
+    for (const cell of [cells()[1]!, cells()[2]!]) {
+      expect(cell.textContent).toBe('');
+      expect(cell.childElementCount).toBe(0);
+    }
+    expect(text()).not.toContain('—');
+    unmount(el);
+
+    await open('/grants');
+    expect(text()).toContain('user:kim');
+    expect(cells()[3]!.textContent).toBe('');
+    expect(text()).not.toContain('—');
+    unmount(el);
+
+    await open('/keys');
+    await press('New API key');
+    await type('Name', 'robot');
+    await submit();
+    expect(el.querySelector('void-alert-title')!.textContent).toBe('robot created. Copy the key now');
+    expect(text()).not.toContain('—');
   });
 });
 
