@@ -432,6 +432,8 @@ export function ListTable<T>(props: {
   list: List<T>;
   label: string;
   search: string;
+  /** The main thing to do with the list, as tall as the search beside it. */
+  action?: JSX.Element;
   /** Shown when there is nothing, not even without a search. */
   empty: string;
   head: JSX.Element;
@@ -451,7 +453,14 @@ export function ListTable<T>(props: {
   };
   return (
     <void-stack>
-      <Search label={props.search} onSearch={props.list.search} />
+      <Show when={props.action} fallback={<Search label={props.search} onSearch={props.list.search} />}>
+        <void-actions>
+          <div style={{ flex: '1 1 10rem', 'min-width': '0' }}>
+            <Search label={props.search} onSearch={props.list.search} />
+          </div>
+          {props.action}
+        </void-actions>
+      </Show>
       <Trouble answer={props.list.answer()} reload={props.list.reload} />
       <Show when={!data() && props.list.answer().loading}>
         <void-skeleton aria-busy="true" />

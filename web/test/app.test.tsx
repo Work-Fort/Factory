@@ -874,13 +874,13 @@ describe('the used storage', () => {
 describe('the quick view of a namespace', () => {
   const GiB = 1024 ** 3;
   const created_at = '2026-12-01T00:00:00Z';
-  const namespace = (n: number) => ({ namespace_id: `ns_${n}`, slug: `team-${n}`, quota_bytes: 10 * GiB, used_bytes: n * GiB, created_at });
+  const namespace = (n: number) => ({ namespace_id: `ns_${n}`, slug: `team-${n}`, quota_bytes: 10 * GiB, used_bytes: 0, created_at });
   const repository = (n: number) => ({ image_repo_id: `img_${n}`, namespace_id: 'ns_1', name: `api-${n}`, full_name: `team-1/api-${n}`, quota_bytes: 4 * GiB, used_bytes: GiB, created_at });
   let repositories: Record<string, unknown>;
   let used: number;
 
   beforeEach(() => {
-    used = GiB;
+    used = 3 * GiB; // two of the repositories are on the first page
     repositories = { ns_1: { repositories: [repository(1), repository(2)], next_page_token: 'more' }, ns_2: {}, ns_3: {} };
     const usual = answer;
     answer = (call) => {
@@ -918,7 +918,10 @@ describe('the quick view of a namespace', () => {
     expect(toggle('Collapse team-1').getAttribute('aria-expanded')).toBe('true');
     expect(toggle('Collapse team-1').getAttribute('aria-controls')).toBe('quick-view-ns_1');
     const quick = view('ns_1')!;
-    expect(words(quick.querySelector('dl')!)).toMatch(/ns_1.*prj_1.*1 GiB of 10 GiB/);
+    // It starts with the repositories: the row above has the rest already.
+    expect(words(quick)).toMatch(/^Repositories/);
+    expect(quick.querySelector('dl')).toBeNull();
+    expect(words(quick)).not.toMatch(/ns_1|prj_1|of 10 GiB/);
     expect(words(quick.querySelector('h3')!)).toBe('Repositories');
     expect(link(quick, 'api-1')).toBe('/forts/home/factory/repositories/img_1');
     expect(link(quick, 'api-2')).toBe('/forts/home/factory/repositories/img_2');
@@ -971,10 +974,28 @@ describe('the quick view of a namespace', () => {
     expect(link(view('ns_1')!, 'api-1')).toBeTruthy();
   });
 
+  it('leaves the ID of a namespace to its own page', async () => {
+    const usual = answer;
+    answer = (call) => (call.path === '/namespaces/ns_1' ? namespace(1) : usual(call));
+    await open('/namespaces/ns_1');
+    expect(words(el.querySelector('void-section-head')!)).toContain('Namespace ID: ns_1');
+  });
+
+  it('has the main action beside the search, as tall as it, in the accent colour', async () => {
+    await open('');
+    const search = el.querySelector('void-input[type="search"]')!;
+    const create = button('New namespace');
+    expect(create.parentElement!.contains(search)).toBe(true);
+    expect(create.closest('void-section-head')).toBeNull();
+    expect(create.getAttribute('size')).toBe('md');
+    expect(create.getAttribute('variant')).toBe('filled');
+    expect(create.getAttribute('color')).toBe('default');
+  });
+
   it('has an overview above it, without what only an admin may know', async () => {
     const figures = () => [...el.querySelectorAll('void-figure')].map(words);
     await open('');
-    expect(figures()).toEqual(['Namespaces3', 'Storage used30 GiB', 'Total blobs30', 'Storage modeLocal disk, copied to object storage']);
+    expect(figures()).toEqual(['Namespaces3', 'Storage used30 GiB']);
     unmount(el);
 
     const usual = answer;
