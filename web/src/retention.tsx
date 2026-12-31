@@ -207,7 +207,7 @@ function Deleted(props: { result: ApplyRetentionResponse }) {
   const r = props.result;
   const skipped = (total: bigint, names: string[], one: string) =>
     total > 0n
-      ? ` Skipped ${plural(total, one)} already gone: ${names.join(', ')}${total > BigInt(names.length) ? ' and more' : ''}.`
+      ? ` Skipped ${plural(total, one)} already gone or still needed: ${names.join(', ')}${total > BigInt(names.length) ? ' and more' : ''}.`
       : '';
   return (
     <>

@@ -185,21 +185,22 @@ func TestCLIRetentionFortAndRepoPreviewApplyParity(t *testing.T) {
 			t.Fatalf("something was deleted: %s", tags)
 		}
 
-		// What the preview listed has moved since.
-		p.tagged("three", "v1")
+		// The policy has changed since.
+		p.sql(`UPDATE retention_policies SET revision = revision + 1`)
 		c.refused(409, "", in("apply", "--preview-token", token, "--confirm")...)
 		c.refused(400, "", in("apply", "--preview-token", "nonsense", "--confirm")...)
 		if tags := p.tags(); tags != "v1 v2 v3" {
 			t.Fatalf("a stale preview deleted: %s", tags)
 		}
 
-		p.old(9, "v1")
+		// One of the tags has moved since.
 		apply := in("apply", "--preview-token", c.json(in("preview")...)["preview_token"].(string), "--confirm", "--idempotency-key", "one")
+		p.tagged("three", "v1")
 		done := c.json(apply...)
-		if done["deleted_tags"] != "2" || p.tags() != "v3" {
+		if done["deleted_tags"] != "1" || done["skipped_tags_total"] != "1" || p.tags() != "v1 v3" {
 			t.Errorf("deleted %v, left %s", done, p.tags())
 		}
-		contains(t, c.run(apply...), "Deleted tags", "2", "Skipped tags") // the same key, the same answer
+		contains(t, c.run(apply...), "Deleted tags", "1", "Skipped tags", "v1") // the same key, the same answer
 
 		reader := f.cli(p.user("ann", "read"))
 		reader.run(in("get")...)

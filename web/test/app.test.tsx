@@ -607,7 +607,7 @@ describe('old tags', () => {
     expect(first).toEqual(second); // with the same key, so that it happens once
     expect(first![2]).toMatchObject({ preview_token: 'p', confirm: true });
     expect(text()).toContain('Deleted 1 tag and 1 manifest');
-    expect(text()).toContain('Freed 0 B of manifests. Unused layers clear on clean-up. Skipped 1 tag already gone: two.');
+    expect(text()).toContain('Freed 0 B of manifests. Unused layers clear on clean-up. Skipped 1 tag already gone or still needed: two.');
   });
 
   it('stay when something changed since the preview, or nothing qualifies', async () => {

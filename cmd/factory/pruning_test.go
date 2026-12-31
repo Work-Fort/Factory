@@ -152,6 +152,19 @@ func TestRetentionSelections(t *testing.T) {
 	}
 }
 
+// leftAlone are the calls that the vectors still refuse with 409 because a
+// candidate no longer qualifies. It is skipped instead, with these names.
+var leftAlone = map[string]struct{ tags, manifests []string }{
+	"count-and-age/retagged":                {tags: []string{"b2"}},
+	"count-and-age/protected-tag":           {[]string{"b1"}, []string{string(same("1"))}},
+	"count-and-age/needed-manifest":         {[]string{"b2"}, []string{string(same("2"))}},
+	"count-and-age/now-among-newest":        {tags: []string{"b3"}},
+	"count-and-age/new-tag-on-candidate":    {manifests: []string{string(same("2"))}},
+	"count-only/moved-away-and-back":        {[]string{"c2"}, []string{string(same("2"))}},
+	"count-only/unknown-age-now-known":      {[]string{"legacy"}, []string{string(same("1"))}},
+	"count-only/newest-in-same-second-gone": {[]string{"c2"}, []string{string(same("2"))}},
+}
+
 // TestRetentionRechecks runs what changes between a preview and its deletion in
 // the vectors. What they say about access and time is tested on a daemon.
 func TestRetentionRechecks(t *testing.T) {
@@ -180,7 +193,11 @@ func TestRetentionRechecks(t *testing.T) {
 				snap.Manifests = append(snap.Manifests, domain.ManifestRecord{Digest: m.Digest, Size: 1024})
 			}
 			tags := slices.Clone(v.Snapshot.All)
-			var then []func(*domain.Contents)
+			then := []func(*domain.Contents){func(c *domain.Contents) { // also those that lose their tag
+				for _, m := range snap.Manifests {
+					c.Manifests[m.Digest] = m
+				}
+			}}
 			for _, b := range call.Before {
 				switch {
 				case b.Revision != "":
@@ -193,6 +210,7 @@ func TestRetentionRechecks(t *testing.T) {
 					then = append(then, func(c *domain.Contents) { c.Pins = append(c.Pins, b.NeedManifest) })
 				case b.DeleteManifest != "":
 					tags = slices.DeleteFunc(tags, func(t tagVector) bool { return t.Digest == b.DeleteManifest })
+					then = append(then, func(c *domain.Contents) { delete(c.Manifests, b.DeleteManifest) })
 				default:
 					tags = slices.DeleteFunc(tags, func(t tagVector) bool { return t.Tag == b.Tag })
 					if b.Digest != "" {
@@ -205,6 +223,14 @@ func TestRetentionRechecks(t *testing.T) {
 				change(c)
 			}
 			gone, manifests, err := snap.Recheck(c, policy, grace)
+			if want, ok := leftAlone[v.ID+"/"+seq.ID]; ok {
+				got := snap.Outcome(gone, manifests)
+				if err != nil || !slices.Equal(got.SkippedTags.First, want.tags) || !slices.Equal(got.SkippedManifests.First, want.manifests) ||
+					len(gone) != len(snap.Tags)-len(want.tags) || len(manifests) != len(snap.Manifests)-len(want.manifests) {
+					t.Errorf("%s/%s: %+v, %v, want %v", v.ID, seq.ID, got, err, want)
+				}
+				continue
+			}
 			if (err == nil) != (call.Status == 200) {
 				t.Errorf("%s/%s: %v, want %d", v.ID, seq.ID, err, call.Status)
 				continue
@@ -536,18 +562,21 @@ func TestRetentionDrift(t *testing.T) {
 			change func(p pruned, old string, body []byte)
 			code   int
 			why    factoryv1.FactoryErrorCode
+			// What is skipped of the one tag and the one manifest, and which tags stay.
+			tags, manifests int64
+			left            string
 		}{
-			{"nothing", func(pruned, string, []byte) {}, 200, 0},
-			{"moved", func(p pruned, _ string, _ []byte) { p.tagged("another", "old") }, 409, staleCode},
+			{"nothing", func(pruned, string, []byte) {}, 200, 0, 0, 0, "new"},
+			{"moved", func(p pruned, _ string, _ []byte) { p.tagged("another", "old") }, 200, 0, 1, 0, "new old"},
 			{"pushed again", func(p pruned, old string, body []byte) {
 				p.pushManifest(p.name, old, p.push, domain.MediaOCIManifest, body) // by digest: within the grace now
-			}, 409, staleCode},
+			}, 200, 0, 0, 1, "new"},
 			{"pin", func(p pruned, old string, _ []byte) {
 				p.api(201, p.admin(), "POST", "/repositories/"+p.repo+"/pins", obj{"pin_name": "p", "digest": old, "kind": "IMAGE_PIN_KIND_RELEASE", "idempotency_key": "k"})
-			}, 409, staleCode},
+			}, 200, 0, 1, 1, "new old"},
 			{"immutable tag", func(p pruned, _ string, _ []byte) {
 				p.api(200, p.admin(), "PUT", "/repositories/"+p.repo+"/tag-policy", obj{"immutable_patterns": []string{"ol*"}, "expected_revision": "1"})
-			}, 409, staleCode},
+			}, 200, 0, 1, 1, "new old"},
 			{"referrer", func(p pruned, old string, body []byte) {
 				config := []byte("{}")
 				p.pushBlob(p.name, p.push, config)
@@ -558,24 +587,24 @@ func TestRetentionDrift(t *testing.T) {
 				must(p.T, err)
 				p.pushManifest(p.name, digestOf(m), p.push, domain.MediaOCIManifest, m)
 				p.pushManifest(p.name, "needs-old", p.push, domain.MediaOCIIndex, index)
-			}, 409, staleCode},
+			}, 200, 0, 0, 1, "needs-old new"},
 			{"upload", func(p pruned, _ string, _ []byte) {
 				p.want(p.v2("POST", "/v2/"+p.name+"/blobs/uploads/", p.push, nil, nil), 202)
-			}, 409, staleCode},
+			}, 200, 0, 0, 1, "new"},
 			{"among the newest", func(p pruned, _ string, _ []byte) {
 				p.want(p.v2("DELETE", "/v2/"+p.name+"/manifests/new", p.push, nil, nil), 202)
-			}, 409, staleCode},
-			{"policy", func(p pruned, _ string, _ []byte) { p.rule(&factoryv1.RetentionRule{KeepLastTags: 1}) }, 409, staleCode},
+			}, 200, 0, 1, 1, "old"},
+			{"policy", func(p pruned, _ string, _ []byte) { p.rule(&factoryv1.RetentionRule{KeepLastTags: 1}) }, 409, staleCode, 0, 0, "new old"},
 			{"expired", func(p pruned, _ string, _ []byte) {
 				p.sql(`DELETE FROM retention_previews WHERE repo_id = '` + p.repo + `'`)
-			}, 409, staleCode},
+			}, 409, staleCode, 0, 0, "new old"},
 			{"revoked", func(p pruned, _ string, _ []byte) {
 				p.api(204, p.admin(), "DELETE", "/grants/"+grantOf[p.repo], nil)
-			}, 403, deniedCode},
+			}, 403, deniedCode, 0, 0, "new old"},
 			{"gone", func(p pruned, _ string, _ []byte) {
 				p.want(p.v2("DELETE", "/v2/"+p.name+"/manifests/old", p.push, nil, nil), 202)
-			}, 200, 0},
-			{"more qualifies", func(p pruned, _ string, _ []byte) { p.tagged("newer", "newer"); p.age() }, 200, 0},
+			}, 200, 0, 1, 0, "new"},
+			{"more qualifies", func(p pruned, _ string, _ []byte) { p.tagged("newer", "newer"); p.age() }, 200, 0, 0, 0, "new newer"},
 		} {
 			p := f.pruned(fmt.Sprintf("d%d", i))
 			body := p.image(p.name, p.push, domain.MediaOCIManifest, "old"+p.name)
@@ -588,20 +617,106 @@ func TestRetentionDrift(t *testing.T) {
 			secret := p.oidc.token(t, user)
 			in := applyRequest(p.preview(secret, &factoryv1.PreviewRetentionRequest{}).PreviewToken)
 			c.change(p, old, body)
-			before := p.tags()
 			out := &factoryv1.ApplyRetentionResponse{}
 			code, e := f.send(secret, "POST", p.applyPath(), in, out)
 			if code != c.code || e.GetCode() != c.why {
 				t.Errorf("%s: %d %v", c.name, code, e)
 			}
-			switch after := p.tags(); {
-			case c.code != 200 && after != before:
-				t.Errorf("%s: %q became %q", c.name, before, after)
-			case c.name == "more qualifies" && after != "new newer":
-				t.Errorf("%s: left are %q", c.name, after)
-			case c.name == "gone" && (out.SkippedTagsTotal != 1 || out.SkippedTags[0] != "old" || out.DeletedManifests != 1):
+			if left := p.tags(); left != c.left {
+				t.Errorf("%s: left are %q, want %q", c.name, left, c.left)
+			}
+			if c.code == 200 && (out.SkippedTagsTotal != c.tags || out.DeletedTags != 1-c.tags || out.SkippedManifestsTotal != c.manifests || out.DeletedManifests != 1-c.manifests) {
 				t.Errorf("%s: %v", c.name, out)
 			}
+		}
+	})
+}
+
+// has reports whether the repository still has a manifest.
+func (p pruned) has(digest string) bool {
+	p.Helper()
+	return p.v2("GET", "/v2/"+p.name+"/manifests/"+digest, p.push, nil, nil).code == 200
+}
+
+func TestApplyRetentionSkipsMovedOrProtectedTagInsteadOfAborting(t *testing.T) {
+	each(t, func(f *factory) {
+		p := f.pruned("a")
+		digests := map[string]string{}
+		for i, tag := range []string{"gone1", "gone2", "moved", "pinned", "fixed"} {
+			digests[tag] = p.tagged(tag, tag)
+			p.old(50-i, tag)
+		}
+		p.tagged("new", "new")
+		p.rule(&factoryv1.RetentionRule{KeepLastTags: 1})
+		preview := p.preview(f.admin(), &factoryv1.PreviewRetentionRequest{})
+		if preview.TotalTags != 5 || preview.TotalManifests != 5 {
+			t.Fatalf("preview: %v", preview)
+		}
+
+		target := p.tagged("other", "moved")
+		p.api(201, p.admin(), "POST", "/repositories/"+p.repo+"/pins", obj{"pin_name": "p", "digest": digests["pinned"], "kind": "IMAGE_PIN_KIND_RELEASE", "idempotency_key": "k"})
+		p.api(200, p.admin(), "PUT", "/repositories/"+p.repo+"/tag-policy", obj{"immutable_patterns": []string{"fix*"}, "expected_revision": "1"})
+
+		out := &factoryv1.ApplyRetentionResponse{}
+		p.ok(f.admin(), "POST", p.applyPath(), applyRequest(preview.PreviewToken), out)
+		kept := []string{digests["fixed"], digests["pinned"]}
+		slices.Sort(kept)
+		if out.DeletedTags != 2 || out.SkippedTagsTotal != 3 || !slices.Equal(out.SkippedTags, []string{"fixed", "moved", "pinned"}) {
+			t.Errorf("tags: %v", out)
+		}
+		// Nothing leads to what the moved tag was on.
+		if out.DeletedManifests != 3 || out.SkippedManifestsTotal != 2 || !slices.Equal(out.SkippedManifests, kept) {
+			t.Errorf("manifests: %v", out)
+		}
+		if tags := p.tags(); tags != "fixed moved new pinned" {
+			t.Errorf("left: %s", tags)
+		}
+		for tag, digest := range digests {
+			if want := slices.Contains(kept, digest); p.has(digest) != want {
+				t.Errorf("the image of %s is there: %v, want %v", tag, !want, want)
+			}
+		}
+		if !p.has("moved") || !p.has(target) {
+			t.Error("the moved tag has lost its image")
+		}
+	})
+}
+
+func TestApplyRetentionNeverDeletesTagAddedAfterPreview(t *testing.T) {
+	each(t, func(f *factory) {
+		p := f.pruned("a")
+		old := []string{p.tagged("1", "old1"), p.tagged("2", "old2")}
+		p.old(50, "old1", "old2")
+		p.tagged("new", "new")
+		p.rule(&factoryv1.RetentionRule{KeepLastTags: 1})
+		preview := p.preview(f.admin(), &factoryv1.PreviewRetentionRequest{})
+		if preview.TotalTags != 2 || preview.TotalManifests != 2 {
+			t.Fatalf("preview: %v", preview)
+		}
+
+		// Both would be deleted by a preview of now: the tag is old, and nothing
+		// leads to the manifest, which is past the grace.
+		added := p.tagged("added", "added")
+		body := p.image(p.name, p.push, domain.MediaOCIManifest, "untagged")
+		untagged := p.pushManifest(p.name, digestOf(body), p.push, domain.MediaOCIManifest, body)
+		p.old(60, "added")
+		if now := p.preview(f.admin(), &factoryv1.PreviewRetentionRequest{}); now.TotalTags != 3 || now.TotalManifests != 4 {
+			t.Fatalf("they don't qualify: %v", now)
+		}
+
+		out := &factoryv1.ApplyRetentionResponse{}
+		p.ok(f.admin(), "POST", p.applyPath(), applyRequest(preview.PreviewToken), out)
+		if out.DeletedTags != 2 || out.DeletedManifests != 2 || out.SkippedTagsTotal != 0 || out.SkippedManifestsTotal != 0 {
+			t.Errorf("deleted: %v", out)
+		}
+		if tags := p.tags(); tags != "added new" {
+			t.Errorf("left: %s", tags)
+		}
+		if !p.has(added) || !p.has(untagged) {
+			t.Error("something was deleted that the preview didn't list")
+		}
+		if p.has(old[0]) || p.has(old[1]) {
+			t.Error("what the preview listed is still there")
 		}
 	})
 }

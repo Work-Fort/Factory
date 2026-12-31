@@ -276,8 +276,9 @@ func (c *Control) PreviewRetention(ctx context.Context, by domain.Caller, id dom
 	return r, out, nil
 }
 
-// ApplyRetention deletes what a preview listed, on all its pages, or nothing.
-// effects says whether the caller may know which blobs that leaves unused.
+// ApplyRetention deletes what a preview listed, on all its pages, and nothing
+// else. What was moved, pushed again or protected since is skipped. It fails with
+// a StaleError if the preview has expired or the policy has changed. effects says whether the caller may know which blobs that leaves unused.
 func (c *Control) ApplyRetention(ctx context.Context, by domain.Caller, id domain.ImageRepoID, token string, confirm bool, key string) (r domain.ImageRepository, out domain.RetentionOutcome, effects bool, err error) {
 	if r, err = c.manageRepository(ctx, by, id); err != nil {
 		return r, out, false, err

@@ -149,8 +149,10 @@ api /repositories/$REPO_ID/retention-policy -X PUT -d '{"source": "RETENTION_POL
 With `enabled`, old tags are deleted every 10 minutes, in steps, and the log says
 which rule did it (`retention applied`). Without it, `/retention/preview` shows
 what the rule would delete, and gives a `preview_token` for 15 minutes.
-`/retention/apply` deletes just that, or nothing (`409`) if any of it moved or is
-needed by now. A preview of a `candidate_rule` has no token. This takes
+`/retention/apply` deletes only what the preview listed. It skips what was moved,
+pushed again, protected or needed since, or is gone already, and names it in
+`skipped_tags` and `skipped_manifests`. If the preview has expired or the policy
+has changed, it deletes nothing (`409`). A preview of a `candidate_rule` has no token. This takes
 `registry:admin` on the repository; `registry:gc` alone doesn't allow it.
 
 Layers stay, and count, until the next `/gc`. How much that would free also
