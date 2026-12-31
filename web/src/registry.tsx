@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { FactoryErrorCode } from '@workfort/proto';
-import { createSignal, Match, Show, Switch, useContext } from 'solid-js';
-import type { Client, Namespace, Repository } from './client';
-import { editBytes, moment, parseBytes, UNKNOWN } from './format';
+import type { JSX } from '@solidjs/web';
+import { createMemo, createSignal, For, Match, Show, Switch, useContext } from 'solid-js';
+import type { Client, Namespace, Repository, StorageStatus } from './client';
+import { on } from './events';
+import { bytes, count, editBytes, moment, parseBytes, UNKNOWN } from './format';
 import { Link, NavContext } from './nav';
 import { createQuery } from './query';
 import { ActionDialog, Button, createList, createRefusals, DeleteDialog, ListTable, MoreActions, QuotaUsage, Text, Trouble } from './ui';
@@ -34,61 +36,248 @@ const nameRefusals = (field: NameField, name: () => string) =>
     { [FactoryErrorCode.ALREADY_EXISTS]: { field, words: 'This name is taken.' } },
   );
 
+/** The namespace that a repository is made in, and what to do once it is. */
+interface Adding {
+  namespace: Namespace;
+  created: () => void;
+}
+
 export function Namespaces(props: { client: Client }) {
+  const { answer: storage } = createQuery(
+    () => 'storage',
+    (_, signal) => props.client.storage(signal),
+  );
   const list = createList(
     () => 'namespaces',
     (page, signal) => props.client.namespaces(page, signal),
   );
+  // The service doesn't say how many there are. The first page without a search
+  // does, or that there are more than it holds.
+  const total = createMemo<string | undefined>((before) => {
+    const data = list.answer().data;
+    if (!data || list.query() || list.page() > 1) return before;
+    return `${count(data.items.length)}${data.next ? '+' : ''}`;
+  });
   const [creating, setCreating] = createSignal(false);
+  const [adding, setAdding] = createSignal<Adding | undefined>(undefined);
+  return (
+    <>
+      <Overview namespaces={total()} storage={storage().data} />
+      <void-section>
+        <void-section-head>
+          <h2>Namespaces</h2>
+        </void-section-head>
+        <ListTable
+          list={list}
+          label="Namespaces"
+          search="Search namespaces"
+          action={
+            <Button variant="filled" onPress={() => setCreating(true)}>
+              New namespace
+            </Button>
+          }
+          empty="Create a namespace to organize your container repositories."
+          head={
+            <>
+              <th data-stack="title">Name</th>
+              <th>Project</th>
+              <th>Used</th>
+              <th>Created</th>
+            </>
+          }
+          by={(n: Namespace) => n.namespace_id}
+        >
+          {(n: () => Namespace) => <NamespaceRow client={props.client} of={n()} add={setAdding} changed={list.reload} />}
+        </ListTable>
+        <Show when={creating()}>
+          <CreateDialog
+            title="New namespace"
+            field="slug"
+            helper="Lowercase letters, digits, and hyphens. Forms the first part of every image address."
+            project
+            create={(name, quota, key, project) => props.client.createNamespace(name, project, quota, key)}
+            created={list.reload}
+            onClose={() => setCreating(false)}
+          />
+        </Show>
+        <Show when={adding()} keyed>
+          {(to: Adding) => (
+            <NewRepository client={props.client} namespace={to.namespace} created={to.created} onClose={() => setAdding(undefined)} />
+          )}
+        </Show>
+      </void-section>
+    </>
+  );
+}
+
+/** The registry in a few numbers. Only a service admin may know the storage used; others don't see it. */
+function Overview(props: { namespaces: string | undefined; storage: StorageStatus | undefined }) {
+  return (
+    <void-figures columns="2">
+      <Figure label="Namespaces" value={props.namespaces ?? UNKNOWN} />
+      <Show when={props.storage}>
+        <Figure label="Storage used" value={bytes(props.storage!.total_bytes)} />
+      </Show>
+    </void-figures>
+  );
+}
+
+function Figure(props: { label: string; value: string }) {
+  return (
+    <void-figure>
+      <span data-void-type="label">{props.label}</span>
+      <span data-void-type="value">{props.value}</span>
+    </void-figure>
+  );
+}
+
+/** A value to be read exactly, such as an ID or a time. */
+function Exact(props: { children: JSX.Element }) {
+  return <span style={{ 'font-family': 'var(--void-font-mono)' }}>{props.children}</span>;
+}
+
+const QUICK_VIEW_SIZE = 10;
+/** Keeps what is in the quick view clear of its edges: less so on a phone. */
+const QUICK_VIEW_PADDING = 'var(--void-space-6) clamp(var(--void-space-4), 4vw, var(--void-space-12)) var(--void-space-8)';
+
+/** A namespace, and below it what is in it while it is expanded. */
+function NamespaceRow(props: { client: Client; of: Namespace; add: (to: Adding) => void; changed: () => void }) {
+  const [open, setOpen] = createSignal(false);
+  const id = () => `quick-view-${props.of.namespace_id}`;
+  return (
+    <>
+      <tr>
+        <td>
+          <void-cluster>
+            <void-button
+              size="sm"
+              variant="ghost"
+              aria-label={`${open() ? 'Collapse' : 'Expand'} ${props.of.slug}`}
+              aria-expanded={open() ? 'true' : 'false'}
+              aria-controls={open() ? id() : undefined}
+              ref={on('void-click', () => setOpen((was) => !was))}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16">
+                <path d={open() ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
+              </svg>
+            </void-button>
+            <Link to={{ view: 'namespace', id: props.of.namespace_id }}>{props.of.slug}</Link>
+          </void-cluster>
+        </td>
+        <td>
+          <Exact>{props.of.project_id || UNKNOWN}</Exact>
+        </td>
+        <td>
+          <QuotaUsage of={props.of} />
+        </td>
+        <td>
+          <Exact>{moment(props.of.created_at)}</Exact>
+        </td>
+      </tr>
+      <Show when={open()}>
+        <tr id={id()} style={{ background: 'var(--void-color-bg-secondary)' }}>
+          {/* It has no column of its own, so no label when the table stacks. */}
+          <td colspan="4" data-label="" data-stack="" style={{ 'grid-column': '1 / -1', padding: QUICK_VIEW_PADDING }}>
+            <QuickView client={props.client} of={props.of} add={props.add} changed={props.changed} />
+          </td>
+        </tr>
+      </Show>
+    </>
+  );
+}
+
+
+/** What is in a namespace, asked for only once this is shown. */
+function QuickView(props: { client: Client; of: Namespace; add: (to: Adding) => void; changed: () => void }) {
+  const { answer, reload } = createQuery(
+    () => props.of.namespace_id,
+    (id, signal) => props.client.repositories(id, { q: '', token: '', size: QUICK_VIEW_SIZE }, signal),
+  );
+  const place = () => ({ view: 'namespace', id: props.of.namespace_id }) as const;
+  const created = () => {
+    reload();
+    props.changed();
+  };
   return (
     <void-section>
       <void-section-head>
-        <h2>Namespaces</h2>
+        <h3>Repositories</h3>
         <void-actions>
-          <Button variant="filled" size="sm" onPress={() => setCreating(true)}>
-            New namespace
+          <void-button size="sm">
+            <Link to={place()}>Open namespace</Link>
+          </void-button>
+          <Button size="sm" onPress={() => props.add({ namespace: props.of, created })}>
+            New repository
           </Button>
         </void-actions>
       </void-section-head>
-      <ListTable
-        list={list}
-        label="Namespaces"
-        search="Search namespaces"
-        empty="Create a namespace to organize your container repositories."
-        head={
-          <>
-            <th data-stack="title">Name</th>
-            <th>Project</th>
-            <th>Used</th>
-            <th>Created</th>
-          </>
-        }
-      >
-        {(n: Namespace) => (
-          <tr>
-            <td>
-              <Link to={{ view: 'namespace', id: n.namespace_id }}>{n.slug}</Link>
-            </td>
-            <td>{n.project_id || UNKNOWN}</td>
-            <td>
-              <QuotaUsage of={n} />
-            </td>
-            <td>{moment(n.created_at)}</td>
-          </tr>
-        )}
-      </ListTable>
-      <Show when={creating()}>
-        <CreateDialog
-          title="New namespace"
-          field="slug"
-          helper="Lowercase letters, digits, and hyphens. Forms the first part of every image address."
-          project
-          create={(name, quota, key, project) => props.client.createNamespace(name, project, quota, key)}
-          created={list.reload}
-          onClose={() => setCreating(false)}
-        />
+      <Show when={answer().error}>
+        <void-alert color="error">
+          <void-alert-title>Couldn't load repositories.</void-alert-title>
+          <void-alert-actions>
+            <Button size="sm" onPress={reload}>
+              Try again
+            </Button>
+          </void-alert-actions>
+        </void-alert>
+      </Show>
+      <Show when={answer().loading && !answer().data && !answer().error}>
+        <void-stack gap="tight" aria-busy="true">
+          <void-skeleton />
+          <void-skeleton />
+        </void-stack>
+      </Show>
+      <Show when={answer().data}>
+        <Show when={answer().data!.items.length > 0} fallback={<p>No repositories yet.</p>}>
+          <void-table compact stack="48rem" aria-label={`Repositories in ${props.of.slug}`}>
+            <table>
+              <thead>
+                <tr>
+                  <th data-stack="title">Repository</th>
+                  <th>Used</th>
+                  <th>Created</th>
+                </tr>
+              </thead>
+              <tbody>
+                <For each={answer().data!.items}>
+                  {(r: Repository) => (
+                    <tr>
+                      <td>
+                        <Link to={{ view: 'repository', id: r.image_repo_id, tab: 'images' }}>{r.name}</Link>
+                      </td>
+                      <td>
+                        <QuotaUsage of={r} />
+                      </td>
+                      <td>
+                        <Exact>{moment(r.created_at)}</Exact>
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </void-table>
+        </Show>
+        <Show when={answer().data!.next}>
+          <p>
+            <Link to={place()}>View all repositories</Link>
+          </p>
+        </Show>
       </Show>
     </void-section>
+  );
+}
+
+function NewRepository(props: { client: Client; namespace: Namespace; created: () => void; onClose: () => void }) {
+  return (
+    <CreateDialog
+      title={`New repository in ${props.namespace.slug}`}
+      field="name"
+      helper="Examples: api, tools/lint."
+      create={(name, quota, key) => props.client.createRepository(props.namespace.namespace_id, name, quota, key)}
+      created={props.created}
+      onClose={props.onClose}
+    />
   );
 }
 
@@ -214,6 +403,9 @@ export function NamespaceView(props: { client: Client; id: string }) {
           <p>
             <QuotaUsage of={answer().data!} head />
           </p>
+          <p>
+            Namespace ID: <Exact>{answer().data!.namespace_id}</Exact>
+          </p>
           <void-actions>
             <Button size="sm" variant="filled" onPress={() => setAsking('create')}>
               New repository
@@ -242,20 +434,15 @@ export function NamespaceView(props: { client: Client; id: string }) {
               <td>
                 <QuotaUsage of={r} />
               </td>
-              <td>{moment(r.created_at)}</td>
+              <td>
+                <Exact>{moment(r.created_at)}</Exact>
+              </td>
             </tr>
           )}
         </ListTable>
         <Switch>
           <Match when={asking() === 'create'}>
-            <CreateDialog
-              title={`New repository in ${answer().data!.slug}`}
-              field="name"
-              helper="Examples: api, tools/lint."
-              create={(name, quota, key) => props.client.createRepository(props.id, name, quota, key)}
-              created={list.reload}
-              onClose={close}
-            />
+            <NewRepository client={props.client} namespace={answer().data!} created={list.reload} onClose={close} />
           </Match>
           <Match when={asking() === 'edit'}>
             <EditDialog

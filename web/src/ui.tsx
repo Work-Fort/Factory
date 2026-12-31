@@ -421,20 +421,46 @@ export function Search(props: { label: string; onSearch: (q: string) => void }) 
   );
 }
 
+/**
+ * How a list shows its items. With `by`, the row of an item outlasts a reload,
+ * with what is open in it, and gets the item as it is now.
+ */
+type Rows<T> = { by?: undefined; children: (item: T) => JSX.Element } | { by: (item: T) => string; children: (item: () => T) => JSX.Element };
+
 /** The table of a list, with its search and pages. */
 export function ListTable<T>(props: {
   list: List<T>;
   label: string;
   search: string;
+  /** The main thing to do with the list, as tall as the search beside it. */
+  action?: JSX.Element;
   /** Shown when there is nothing, not even without a search. */
   empty: string;
   head: JSX.Element;
-  children: (item: T) => JSX.Element;
-}) {
+} & Rows<T>) {
   const data = () => props.list.answer().data;
+  const rows = () => {
+    if (props.by) {
+      const { by, children } = props;
+      return (
+        <For each={data()!.items} keyed={by}>
+          {(item) => children(item)}
+        </For>
+      );
+    }
+    const { children } = props;
+    return <For each={data()!.items}>{(item) => children(item)}</For>;
+  };
   return (
     <void-stack>
-      <Search label={props.search} onSearch={props.list.search} />
+      <Show when={props.action} fallback={<Search label={props.search} onSearch={props.list.search} />}>
+        <void-actions>
+          <div style={{ flex: '1 1 10rem', 'min-width': '0' }}>
+            <Search label={props.search} onSearch={props.list.search} />
+          </div>
+          {props.action}
+        </void-actions>
+      </Show>
       <Trouble answer={props.list.answer()} reload={props.list.reload} />
       <Show when={!data() && props.list.answer().loading}>
         <void-skeleton aria-busy="true" />
@@ -458,9 +484,7 @@ export function ListTable<T>(props: {
                 <thead>
                   <tr>{props.head}</tr>
                 </thead>
-                <tbody>
-                  <For each={data()!.items}>{(item) => props.children(item)}</For>
-                </tbody>
+                <tbody>{rows()}</tbody>
               </table>
             </void-table>
           </void-scroll-area>
