@@ -803,6 +803,74 @@ describe('the layout', () => {
   });
 });
 
+describe('the used storage', () => {
+  it('TestQuotaUsageRendersProgressBarsWithColorThresholds', async () => {
+    const GiB = 1024 ** 3;
+    const created_at = '2026-12-01T00:00:00Z';
+    // One of each: used, quota, the text of the cell, the percentage and the color.
+    const cases: [number | undefined, number, string, string?, string?][] = [
+      [5 * GiB, 20 * GiB, '5 GiB of 20 GiB', '25%', 'info'],
+      [749, 1000, '749 B of 1000 B', '75%', 'info'], // the share counts, not how it is rounded
+      [15 * GiB, 20 * GiB, '15 GiB of 20 GiB', '75%', 'warning'],
+      [899, 1000, '899 B of 1000 B', '90%', 'warning'],
+      [18 * GiB, 20 * GiB, '18 GiB of 20 GiB', '90%', 'error'],
+      [30 * GiB, 20 * GiB, '30 GiB of 20 GiB', '150%', 'error'],
+      [0, 20 * GiB, '0 B of 20 GiB', '0%', 'info'],
+      [612 * 1024 ** 2, 0, '612 MiB (default quota)'],
+      [undefined, 20 * GiB, '—'],
+    ];
+    const of = (n: number) => ({ used_bytes: cases[n]![0], quota_bytes: cases[n]![1], created_at });
+    const namespace = (n: number) => ({ namespace_id: `ns_${n}`, slug: `team-${n}`, ...of(n) });
+    const repository = (n: number) => ({ image_repo_id: `img_${n}`, namespace_id: 'ns_0', name: `api-${n}`, full_name: `team-0/api-${n}`, ...of(n) });
+    const all = [...cases.keys()];
+    answer = ({ path }) => {
+      const [, one, n, sub] = /^\/(namespaces|repositories)\/\w+_(\d+)(\/\w+)?/.exec(path) ?? [];
+      if (sub === '/repositories') return { repositories: all.map(repository) };
+      if (sub) return {};
+      if (one) return one === 'namespaces' ? namespace(Number(n)) : repository(Number(n));
+      return { namespaces: all.map(namespace) };
+    };
+    const words = (e: Element) => e.textContent!.replace(/\s+/g, ' ').trim();
+    const check = (within: Element, n: number, where: string) => {
+      const [used, quota, amount, percent, color] = cases[n]!;
+      const bars = [...within.querySelectorAll('void-progress')] as (HTMLElement & { value: number; max: number })[];
+      if (!percent) return expect(bars, where).toHaveLength(0);
+      expect(bars, where).toHaveLength(1);
+      expect({ value: bars[0]!.value, max: bars[0]!.max }, where).toEqual({ value: Math.min(used!, quota), max: quota });
+      expect(bars[0]!.getAttribute('color'), where).toBe(color);
+      expect(bars[0]!.getAttribute('aria-label'), where).toBe(`Storage used: ${amount} (${percent})`);
+    };
+
+    for (const [route, column] of [
+      ['', 2],
+      ['/namespaces/ns_0', 1],
+    ] as const) {
+      await open(route);
+      const rows = [...el.querySelectorAll('tbody tr')];
+      expect(rows).toHaveLength(cases.length);
+      rows.forEach((r, n) => {
+        const cell = r.children[column]!;
+        const [, , amount, percent] = cases[n]!;
+        expect([...cell.querySelectorAll('span')].map(words), route).toEqual(percent ? [amount, percent] : []);
+        if (!percent) expect(words(cell), route).toBe(amount);
+        check(cell, n, `${route} ${n}`);
+      });
+      unmount(el);
+    }
+
+    for (const kind of ['/namespaces/ns_', '/repositories/img_']) {
+      for (const n of all) {
+        await open(`${kind}${n}`);
+        const head = el.querySelector('void-section-head > p')!;
+        const [used, quota, amount, percent] = cases[n]!;
+        expect(words(head)).toBe(used === undefined ? '—' : quota ? `${amount} used (${percent})` : '612 MiB used (default quota)');
+        check(head, n, `${kind}${n}`);
+        unmount(el);
+      }
+    }
+  });
+});
+
 describe('the Voidable packages', () => {
   it('TestVoidableVersionPinnedExact0821AndFieldHelpersUseChildElement', async () => {
     // Scope shares one copy of the components, so every remote pins the same one.
