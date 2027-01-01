@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [tools]
-go = "1.26.0"
-"aqua:golangci/golangci-lint" = "2.11.4"
-"aqua:google/go-containerregistry" = "0.21.2"
-node = "22"
+go = "1.27.5"
+"aqua:golangci/golangci-lint" = "2.16.0"
+"aqua:google/go-containerregistry" = "0.22.1"
+node = "26"
 pnpm = "12"
