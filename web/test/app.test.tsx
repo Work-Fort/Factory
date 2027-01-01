@@ -134,7 +134,7 @@ afterEach(() => {
 
 describe('the module', () => {
   it('says the same as /ui/health', () => {
-    expect(manifest).toEqual({ name: 'factory', label: 'Factory', route: '/factory', display: 'nav', icon: 'package' });
+    expect(manifest).toEqual({ name: 'factory', label: 'Container Images', route: '/factory', display: 'nav', icon: 'package' });
   });
 
   it('asks nothing more once it is unmounted', async () => {
@@ -736,8 +736,8 @@ describe('the layout', () => {
     const shell = el.querySelector(':scope > void-shell[nav="side"]')!;
     expect([...shell.children].map((e) => e.localName)).toEqual(['void-sidebar', 'main']);
     const brand = shell.querySelector(':scope > void-sidebar > void-brand')!;
-    expect(words(brand)).toBe('Factory');
-    const list = shell.querySelector(':scope > void-sidebar > nav[aria-label="Factory"] > void-nav-links')!;
+    expect(words(brand)).toBe('Container Images');
+    const list = shell.querySelector(':scope > void-sidebar > nav[aria-label="Container Images"] > void-nav-links')!;
     expect([...list.children]).toEqual(links());
     expect(links().map(words)).toEqual(['Registry', 'Access', 'Clean up', 'Storage']);
     expect(new Set([brand, ...links()].map(outline)).size).toBe(5); // each its own

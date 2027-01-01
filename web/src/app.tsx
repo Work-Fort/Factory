@@ -90,10 +90,10 @@ export function App(props: { client: Client; fort?: string; route?: string }) {
         <void-sidebar>
           <void-brand>
             <Icon name="factory" />
-            Factory
+            Container Images
           </void-brand>
           {/* Without a box of its own, so that the shell lays out the links as its own on every width. */}
-          <nav aria-label="Factory" style={{ display: 'contents' }} ref={(el: HTMLElement) => (links = el)}>
+          <nav aria-label="Container Images" style={{ display: 'contents' }} ref={(el: HTMLElement) => (links = el)}>
             <void-nav-links>
               <Link to={{ view: 'registry' }} current={section() === 'registry'}>
                 <Icon name="registry" />
