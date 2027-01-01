@@ -78,27 +78,25 @@ func (i *issuer) token(t *testing.T, sub string) string {
 	return token
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	must(t, err)
-	defer l.Close() //nolint:errcheck // test cleanup
-	return l.Addr().String()
-}
+// anyPort has the system choose a port as the daemon binds it. One chosen before
+// that could be taken by another test in between.
+const anyPort = "127.0.0.1:0"
 
-// factory is a running daemon.
+// factory is a running daemon. Each start gives it other addresses.
 type factory struct {
 	*testing.T
-	cfg    *config.Config
-	oidc   *issuer
-	url    string
-	client *http.Client
-	stop   func()
+	cfg      *config.Config
+	oidc     *issuer
+	addr     string
+	mtlsAddr string // empty without cfg.MTLS
+	url      string // of addr
+	client   *http.Client
+	stop     func()
 }
 
 func configFor(t *testing.T, db string) (*config.Config, *issuer) {
 	i := newIssuer(t)
-	return &config.Config{Addr: freeAddr(t), DB: db, DataDir: filepath.Join(t.TempDir(), "data"), LogLevel: "error",
+	return &config.Config{Addr: anyPort, DB: db, DataDir: filepath.Join(t.TempDir(), "data"), LogLevel: "error",
 		OIDC:            config.OIDC{Issuer: i.URL, Audiences: []string{audience}},
 		BootstrapAdmins: []domain.Principal{{Type: domain.PrincipalUser, Name: "admin"}}}, i
 }
@@ -114,7 +112,7 @@ func each(t *testing.T, test func(f *factory)) {
 
 func start(t *testing.T, cfg *config.Config, i *issuer) *factory {
 	t.Helper()
-	f := &factory{T: t, cfg: cfg, oidc: i, url: "http://" + cfg.Addr}
+	f := &factory{T: t, cfg: cfg, oidc: i}
 	f.client = &http.Client{Timeout: 30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	f.start()
@@ -125,7 +123,16 @@ func (f *factory) start() {
 	f.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	ended := make(chan error, 1)
-	go func() { ended <- runDaemon(ctx, f.cfg) }()
+	bound := make(chan string, 2) // the addresses, in the order of the daemon's listeners
+	go func() {
+		ended <- runDaemon(ctx, f.cfg, func(network, address string) (net.Listener, error) {
+			l, err := net.Listen(network, address)
+			if err == nil {
+				bound <- l.Addr().String()
+			}
+			return l, err
+		})
+	}()
 	stopped := false
 	f.stop = func() {
 		if stopped {
@@ -143,11 +150,37 @@ func (f *factory) start() {
 		}
 	}
 	f.Cleanup(f.stop)
+	failed := func(err error) {
+		f.Helper()
+		stopped = true // ended has nothing more for stop
+		cancel()
+		f.Fatalf("the daemon did not start: %v", err)
+	}
 	deadline := time.Now().Add(15 * time.Second)
+	address := func() string {
+		f.Helper()
+		select {
+		case addr := <-bound:
+			return addr
+		case err := <-ended:
+			failed(err)
+		case <-time.After(time.Until(deadline)):
+			f.Fatal("the daemon doesn't listen")
+		}
+		return ""
+	}
+	f.addr = address()
+	f.url = "http://" + f.addr
+	if f.cfg.TLS.CertFile != "" {
+		f.url = "https://" + f.addr
+	}
+	if f.cfg.MTLS.Addr != "" {
+		f.mtlsAddr = address()
+	}
 	for {
 		select {
 		case err := <-ended:
-			f.Fatalf("the daemon did not start: %v", err)
+			failed(err)
 		default:
 		}
 		// Signed in, so that the issuer's keys are there too.

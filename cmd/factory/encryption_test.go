@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,7 +34,7 @@ func refuses(t *testing.T, cfg *config.Config, why string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	if err := runDaemon(ctx, cfg); err == nil || !strings.Contains(err.Error(), why) {
+	if err := runDaemon(ctx, cfg, net.Listen); err == nil || !strings.Contains(err.Error(), why) {
 		t.Fatalf("the daemon started, or ended with %v", err)
 	}
 }

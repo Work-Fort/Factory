@@ -99,8 +99,8 @@ func TestImportThirdPartyImage(t *testing.T) {
 		library := f.namespace("library", "")
 		repo := f.repository(library, "valkey")
 		f.policy(repo, 1, "v*")
-		host, from := f.cfg.Addr, upstream.cfg.Addr+"/valkey/valkey@"
-		importer := newClient(t, map[string]string{host: f.robot(library, "read", "write"), upstream.cfg.Addr: upstreamKey})
+		host, from := f.addr, upstream.addr+"/valkey/valkey@"
+		importer := newClient(t, map[string]string{host: f.robot(library, "read", "write"), upstream.addr: upstreamKey})
 		importer.crane("copy", from+pinned, host+"/library/valkey:v8.1.0")
 		importer.crane("copy", from+newer, host+"/library/valkey:v8.1.1")
 		upstream.stop()
@@ -168,12 +168,12 @@ func TestImportFromTheInternet(t *testing.T) {
 	each(t, func(f *factory) {
 		library := f.namespace("library", "")
 		f.repository(library, "imported")
-		image := f.cfg.Addr + "/library/imported"
-		importer := newClient(t, map[string]string{f.cfg.Addr: f.robot(library, "read", "write")})
+		image := f.addr + "/library/imported"
+		importer := newClient(t, map[string]string{f.addr: f.robot(library, "read", "write")})
 		importer.env = importer.env[:2] // without the wall
 		importer.crane("copy", from, image+":v1")
 
-		puller := newClient(t, map[string]string{f.cfg.Addr: f.robot(library, "read")})
+		puller := newClient(t, map[string]string{f.addr: f.robot(library, "read")})
 		if out, err := puller.run("digest", from); err == nil {
 			t.Fatalf("the puller reaches the upstream registry: %s", out)
 		}

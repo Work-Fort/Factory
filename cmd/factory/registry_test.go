@@ -700,8 +700,8 @@ func TestListenersAndShutdown(t *testing.T) {
 
 	cfg, i := configFor(t, filepath.Join(dir, "db"))
 	cfg.TLS = config.TLS{CertFile: serverCert, KeyFile: serverKey}
-	cfg.MTLS = config.MTLS{Addr: freeAddr(t), CertFile: serverCert, KeyFile: serverKey, ClientCAFile: caFile, SANSuffix: "agents.test"}
-	f := &factory{T: t, cfg: cfg, oidc: i, url: "https://" + cfg.Addr, client: ca.client(t, "", "")}
+	cfg.MTLS = config.MTLS{Addr: anyPort, CertFile: serverCert, KeyFile: serverKey, ClientCAFile: caFile, SANSuffix: "agents.test"}
+	f := &factory{T: t, cfg: cfg, oidc: i, client: ca.client(t, "", "")}
 	f.start()
 
 	uiCode := 267 // built without the UI, unless with the tag "ui"
@@ -722,7 +722,7 @@ func TestListenersAndShutdown(t *testing.T) {
 	ns := f.namespace("a", "")
 	f.repository(ns, "x")
 	f.grant("mtls:builder", ns, "", "read", "write")
-	agent := &factory{T: t, cfg: cfg, oidc: i, url: "https://" + cfg.MTLS.Addr, client: ca.client(t, clientCert, clientKey)}
+	agent := &factory{T: t, cfg: cfg, oidc: i, url: "https://" + f.mtlsAddr, client: ca.client(t, clientCert, clientKey)}
 	challenge := agent.want(agent.v2("GET", "/v2/a/x/tags/list", "", nil, nil), 401).header.Get("WWW-Authenticate")
 	if !strings.Contains(challenge, `realm="`+agent.url+`/v2/token"`) {
 		t.Errorf("challenge: %s", challenge)

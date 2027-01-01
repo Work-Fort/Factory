@@ -33,8 +33,11 @@ import (
 
 const shutdownTimeout = 10 * time.Second
 
-// runDaemon serves until ctx ends or a listener fails.
-func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
+// listenFunc opens a listener, as net.Listen does.
+type listenFunc func(network, address string) (net.Listener, error)
+
+// runDaemon serves on what listen opens until ctx ends or a listener fails.
+func runDaemon(ctx context.Context, cfg *config.Config, listen listenFunc) (err error) {
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
 		return fmt.Errorf("log-level: %w", err)
@@ -138,7 +141,7 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	if err != nil {
 		return err
 	}
-	return serve(ctx, servers)
+	return serve(ctx, servers, listen)
 }
 
 // pageKey derives the key for page tokens, which must be good for nothing else.
@@ -184,10 +187,10 @@ func listeners(cfg *config.Config, api *httpapi.API) ([]*http.Server, error) {
 
 // serve runs servers until ctx ends or one of them fails, then lets the
 // requests under way finish.
-func serve(ctx context.Context, servers []*http.Server) error {
+func serve(ctx context.Context, servers []*http.Server, listen listenFunc) error {
 	listeners := make([]net.Listener, 0, len(servers))
 	for _, s := range servers {
-		l, err := net.Listen("tcp", s.Addr)
+		l, err := listen("tcp", s.Addr)
 		if err != nil {
 			for _, open := range listeners {
 				_ = open.Close()

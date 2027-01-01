@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -45,7 +46,7 @@ func rootCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return runDaemon(cmd.Context(), cfg)
+			return runDaemon(cmd.Context(), cfg, net.Listen)
 		},
 	}
 	config.AddFlags(daemon.Flags())
