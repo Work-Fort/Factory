@@ -349,7 +349,7 @@ func TestCLIConnection(t *testing.T) {
 		"a proxy's page":    {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) }, nil, "not JSON"},
 		"a proxy's error":   {func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "<html>", http.StatusBadGateway) }, nil, "502 Bad Gateway"},
 		"a redirect":        {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/login", http.StatusFound) }, nil, "302 Found"},
-		"no server":         {answer, []string{"--url", "http://" + freeAddr(t)}, "refused"},
+		"no server":         {answer, []string{"--url", "http://127.0.0.1:1"}, "refused"}, // no ephemeral port, so nothing takes it
 		"two tokens":        {answer, []string{"--token-file", broken}, "one token"},
 		"a user in the URL": {answer, []string{"--url", "https://me:" + secret + "@x"}, "no user"},
 	} {
