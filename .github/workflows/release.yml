@@ -51,7 +51,7 @@ jobs:
         uses: mathieudutour/github-tag-action@v7
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          default_bump: false
+          default_bump: patch
           release_branches: ^master$
           tag_prefix: v
           path_filter: cmd,internal,web,go.mod,go.sum,Dockerfile
