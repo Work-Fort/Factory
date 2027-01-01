@@ -31,7 +31,7 @@ export function Cleanup(props: { client: Client }) {
     <void-section>
       <void-section-head>
         <h2>Clean up</h2>
-        <p>Removes manifests and blobs not referenced by any tag or pin across all repositories. Pushes pause briefly during cleanup. Requires global registry:gc access.</p>
+        <p>Removes manifests and blobs not referenced by any tag or pin across all repositories. Pushes pause briefly during cleanup. Requires service admin or global cleanup access.</p>
         <void-actions>
           <Button size="sm" disabled={busy()} onPress={look}>
             {busy() ? 'Looking…' : 'Dry run'}

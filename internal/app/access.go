@@ -45,10 +45,15 @@ func (a *Authorizer) Of(ctx context.Context, p domain.Principal) (Rights, error)
 	return Rights{grants}, err
 }
 
-// Service reports whether the caller manages the service.
-func (r Rights) Service() bool { return r.onService(domain.CapAdmin) }
+// Service reports whether the caller is a service admin. One has every
+// capability everywhere, also those that later versions add.
+func (r Rights) Service() bool { return r.hasServiceGrant(domain.CapAdmin) }
 
-func (r Rights) onService(c domain.Capability) bool {
+// onService reports whether the caller has c on the service.
+func (r Rights) onService(c domain.Capability) bool { return r.Service() || r.hasServiceGrant(c) }
+
+// hasServiceGrant reports whether a grant on the service names c itself.
+func (r Rights) hasServiceGrant(c domain.Capability) bool {
 	return slices.ContainsFunc(r.grants, func(g domain.Grant) bool {
 		return g.Service() && g.Capability == c && g.Principal.Type != domain.PrincipalProject
 	})
@@ -64,16 +69,18 @@ func applies(g domain.Grant, ns domain.NamespaceID, project string) bool {
 	return g.Principal.Type != domain.PrincipalProject || (project != "" && g.Principal.Name == project)
 }
 
-// OnNamespace reports whether the caller has c on all of n.
+// OnNamespace reports whether the caller has c on all of n, by a grant there or
+// as a service admin.
 func (r Rights) OnNamespace(n domain.Namespace, c domain.Capability) bool {
-	return slices.ContainsFunc(r.grants, func(g domain.Grant) bool {
+	return r.Service() || slices.ContainsFunc(r.grants, func(g domain.Grant) bool {
 		return applies(g, n.ID, n.ProjectID) && g.RepoID == "" && g.Capability == c
 	})
 }
 
-// OnRepository reports whether the caller has c on repo.
+// OnRepository reports whether the caller has c on repo, by a grant there or on
+// its namespace, or as a service admin.
 func (r Rights) OnRepository(repo domain.ImageRepository, c domain.Capability) bool {
-	return slices.ContainsFunc(r.grants, func(g domain.Grant) bool {
+	return r.Service() || slices.ContainsFunc(r.grants, func(g domain.Grant) bool {
 		return applies(g, repo.NamespaceID, repo.ProjectID) && (g.RepoID == "" || g.RepoID == repo.ID) && g.Capability == c
 	})
 }
@@ -177,7 +184,7 @@ func NewExchange(auth *Authorizer, repos domain.RepositoryResolver, settings dom
 	return &Exchange{auth, repos, settings, tokens, now}
 }
 
-// Token returns a token for those of the asked actions that p has a grant for.
+// Token returns a token for those of the asked actions that p has the rights to.
 // What was left out is not said, as the protocol has it.
 func (e *Exchange) Token(ctx context.Context, p domain.Principal, scopes []Scope) (string, domain.RegistryClaims, error) {
 	var claims domain.RegistryClaims
