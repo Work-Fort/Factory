@@ -169,16 +169,30 @@ func TestAccessNeedsAnExplicitGrant(t *testing.T) {
 		f.want(f.v2("GET", "/v2/token", "", nil, nil), 401)
 		f.want(f.v2("GET", "/v2/token", "fak_wrong", nil, nil), 401)
 
-		// Neither a stranger nor the service admin may see any content, and what
-		// exists looks the same as what doesn't.
-		for _, who := range []string{"stranger", "admin"} {
-			token := f.login(f.oidc.token(t, who), all...)
-			f.want(f.v2("GET", "/v2/", token, nil, nil), 200)
-			for _, repo := range []string{"noproject/x", "one/x", "two/x", "none/x"} {
-				f.want(f.v2("GET", m(repo), token, nil, nil), 401)
-				f.want(f.v2("POST", "/v2/"+repo+"/blobs/uploads/", token, nil, nil), 401)
-			}
+		// A stranger may not see any content, and what exists looks the same as what
+		// doesn't.
+		stranger := f.login(f.oidc.token(t, "stranger"), all...)
+		f.want(f.v2("GET", "/v2/", stranger, nil, nil), 200)
+		for _, repo := range []string{"noproject/x", "one/x", "two/x", "none/x"} {
+			f.want(f.v2("GET", m(repo), stranger, nil, nil), 401)
+			f.want(f.v2("POST", "/v2/"+repo+"/blobs/uploads/", stranger, nil, nil), 401)
+			f.want(f.v2("DELETE", m(repo), stranger, nil, nil), 401)
 		}
+
+		// The service admin pushes, pulls and deletes everywhere, without a grant
+		// there.
+		admin := f.login(f.admin(), all...)
+		for _, repo := range []string{"noproject/x", "one/x", "two/x"} {
+			image := f.image(repo, admin, domain.MediaOCIManifest, "admin")
+			d := f.pushManifest(repo, "latest", admin, domain.MediaOCIManifest, image)
+			if got := f.want(f.v2("GET", m(repo), admin, nil, nil), 200); !bytes.Equal(got.body, image) {
+				t.Errorf("%s: pulled another manifest", repo)
+			}
+			f.want(f.v2("GET", m(repo), stranger, nil, nil), 401)
+			f.want(f.v2("DELETE", "/v2/"+repo+"/manifests/"+d, admin, nil, nil), 202)
+			f.want(f.v2("GET", m(repo), admin, nil, nil), 404)
+		}
+		f.want(f.v2("GET", m("none/x"), admin, nil, nil), 401)
 
 		// A grant on one namespace opens no other, and reading is not writing.
 		grant := f.grant("user:reader", one, "", "read")
@@ -496,7 +510,9 @@ func TestDeleteAndCollect(t *testing.T) {
 		if out := f.api(200, key, "POST", "/repositories/"+repo+"/gc", nil); out["deleted_blobs"].(float64) != 0 {
 			t.Errorf("collected %v", out)
 		}
-		f.api(403, f.admin(), "POST", "/repositories/"+repo+"/gc", nil) // no capability implies it
+		f.api(200, f.admin(), "POST", "/repositories/"+repo+"/gc", nil) // a service admin needs no grant for it
+		f.grant("user:lead", "", repo, "admin")
+		f.api(403, f.oidc.token(t, "lead"), "POST", "/repositories/"+repo+"/gc", nil) // a repository's admin does
 		f.want(f.v2("DELETE", layer, token, nil, nil), 202)
 		f.want(f.v2("GET", layer, token, nil, nil), 404)
 	})

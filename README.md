@@ -123,12 +123,13 @@ so the old image is protected all the time. A change names the revision that it
 is based on, and fails with `409` if there is a newer one.
 
 `POST /gc` with `{"mode": "GC_MODE_DRY_RUN"}` counts what no tag or pin leads to
-in any repository, and `GC_MODE_SWEEP` deletes it. It needs `registry:gc` on the
-service. What was pushed within `gc_grace_seconds` stays, and so do signatures
-and other artifacts that refer to a kept image. Pushes and changes wait
-meanwhile, for up to 10 seconds, and are then told to try again (`503`, or `409`
-in the API). Pulls go on. `/repositories/{id}/gc` only deletes the blobs of one
-repository that have no manifest there.
+in any repository, and `GC_MODE_SWEEP` deletes it. It needs `registry:gc` or
+`registry:admin` on the service. What was pushed within `gc_grace_seconds` stays,
+and so do signatures and other artifacts that refer to a kept image. Pushes and
+changes wait meanwhile, for up to 10 seconds, and are then told to try again
+(`503`, or `409` in the API). Pulls go on. `/repositories/{id}/gc` only deletes the
+blobs of one repository that have no manifest there. It needs `registry:gc` on the repository
+or its namespace, or `registry:admin` on the service.
 
 ### Old tags
 
@@ -153,7 +154,8 @@ what the rule would delete, and gives a `preview_token` for 15 minutes.
 pushed again, protected or needed since, or is gone already, and names it in
 `skipped_tags` and `skipped_manifests`. If the preview has expired or the policy
 has changed, it deletes nothing (`409`). A preview of a `candidate_rule` has no token. This takes
-`registry:admin` on the repository; `registry:gc` alone doesn't allow it.
+`registry:admin` on the repository, its namespace or the service; `registry:gc`
+alone doesn't allow it.
 
 Layers stay, and count, until the next `/gc`. How much that would free also
 depends on repositories that the caller may not see, so only who also has
@@ -343,9 +345,13 @@ on a namespace with all its repositories:
 | `registry:gc` | collect garbage; on the service, that of all repositories |
 | `registry:pin` | manage the pins below its `pin_prefix`: see [Delegated pins](#delegated-pins) |
 
-None implies another, except that the control API also shows what `registry:admin`
-manages and where `registry:pin` applies. `registry:admin` on neither a namespace nor a repository makes a service
-admin, who manages and sees everything but can't pull any image without a grant.
+`registry:admin` on neither a namespace nor a repository makes a service admin, who
+has every capability on the service and on all namespaces and repositories,
+including those that later versions add. This needs no further grants: a service
+admin can pull, push, delete and collect garbage anywhere.
+
+Otherwise none implies another, except that the control API also shows what
+`registry:admin` manages and where `registry:pin` applies.
 
 Principals are `user:<sub>` (OIDC), `mtls:<name>` (client certificate),
 `key:<id>` (a robot's API key) and `project:<id>`: the members of a Hive project,

@@ -270,14 +270,19 @@ func TestRetentionAccess(t *testing.T) {
 				t.Errorf("%s, create %v: got %d, want %d", c.who, c.create, code, c.code)
 			}
 		}
-		// Collecting is a permission of its own, on the service.
+		// Collecting everything takes a permission on the service: its own, or that
+		// of the service admin.
 		run := []byte(`{"mode":"GC_MODE_SWEEP"}`)
 		f.grant("user:janitor", ns, "", "gc")
-		for _, who := range []string{"admin", "janitor", "lead"} {
+		for _, who := range []string{"janitor", "lead"} {
 			if code, _ := f.call(f.oidc.token(t, who), "POST", "/gc", run, &factoryv1.RunGCResponse{}); code != 403 {
 				t.Errorf("%s could collect everything: %d", who, code)
 			}
 		}
+		for _, mode := range []string{"GC_MODE_DRY_RUN", "GC_MODE_SWEEP"} {
+			f.api(200, f.admin(), "POST", "/gc", obj{"mode": mode})
+		}
+		f.api(200, f.admin(), "POST", "/repositories/"+x+"/gc", nil)
 		gc := f.collector()
 		f.api(200, gc, "POST", "/gc", obj{"mode": "GC_MODE_DRY_RUN"})
 		for _, mode := range []any{"GC_MODE_UNSPECIFIED", "FROM_THE_FUTURE", 99, 0} {

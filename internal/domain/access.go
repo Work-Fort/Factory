@@ -56,7 +56,8 @@ type Caller struct {
 	ViaKey bool // with an API key, which may not make further keys
 }
 
-// Capability is one thing a grant allows. None implies another.
+// Capability is one thing a grant allows. None implies another, except that
+// CapAdmin on the service implies all of them everywhere.
 type Capability string
 
 // The capabilities.
@@ -75,10 +76,12 @@ func (c Capability) Valid() bool {
 
 // Grant gives a principal a capability on one repository, on a namespace with
 // all its repositories (no RepoID), or on the service (neither ID). A service
-// grant is CapAdmin or CapGC. CapAdmin covers managing everything and seeing
-// what there is, but never pulling or pushing. CapGC covers collecting the
-// garbage of all repositories. CapPin covers seeing what there is, and the pins
-// that PinPrefix owns.
+// grant is CapAdmin or CapGC. CapAdmin on the service makes a service admin, who
+// has every capability on the service and on all namespaces and repositories. On
+// a namespace or repository, CapAdmin covers managing it and seeing what there
+// is, but not pulling, pushing or collecting garbage. CapGC on the service covers
+// collecting the garbage of all repositories. CapPin covers seeing what there is,
+// and the pins that PinPrefix owns.
 type Grant struct {
 	ID          string
 	Principal   Principal

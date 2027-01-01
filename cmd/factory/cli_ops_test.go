@@ -309,8 +309,8 @@ func TestCLIGCAndStorageParity(t *testing.T) {
 		}
 		there(404)
 
-		own.refused(403, "", "gc") // only in its repository
-		c.refused(403, "", "gc")   // an admin doesn't collect
+		own.refused(403, "", "gc")          // only in its repository
+		contains(t, c.run("gc"), "dry-run") // a service admin needs no grant for it
 		reader.refused(403, "", "gc", "--repo", p.repo, "--mode", "sweep", "--confirm")
 		for _, who := range []cli{reader, collector} {
 			for _, args := range [][]string{{"status"}, {"settings"}, {"set-settings", "--mode", "local"}, {"decrypt", "--confirm"}, {"hydrate"}} {
