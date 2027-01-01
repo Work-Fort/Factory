@@ -350,7 +350,7 @@ function CreateDialog(props: {
       <Show when={props.project}>
         <Text
           label="Project ID"
-          helper="Optional. Allows granting access to members of this Hive project as a group. Can't be changed later."
+          helper="Optional. Allows granting access to members of this Teams project as a group. Can't be changed later."
           error={refusals.at('project_id')}
           value={project()}
           onInput={refusals.edit('project_id', setProject)}

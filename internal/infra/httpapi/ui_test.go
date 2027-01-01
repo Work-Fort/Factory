@@ -31,7 +31,7 @@ func TestUI(t *testing.T) {
 		{fstest.MapFS{}, "/ui/health", 267, `"status":"ok"`, "no-store"},
 		{nil, "/ui/remoteEntry.js", 404, "not found", "no-store"},
 		{files, "/ui/health", 200, `"ui_hash":"` + uiHash(files) + `"`, "no-store"},
-		{files, "/ui/health", 200, `"name":"factory","label":"Factory","route":"/factory"`, "no-store"},
+		{files, "/ui/health", 200, `"name":"factory","label":"Container Images","route":"/factory"`, "no-store"},
 		{files, "/ui/health", 200, `"display":"nav"`, "no-store"},
 		{files, "/ui/health", 200, `"icon":"package"`, "no-store"},
 		{files, "/ui/health", 200, `"ui":true`, "no-store"},

@@ -126,7 +126,7 @@ export function Choice(props: { label: string; value: string; options: readonly 
 /** What went wrong, for people. */
 export function problem(err: unknown): string {
   if (!(err instanceof APIError)) return err instanceof Error ? err.message : String(err);
-  if (err.status === 0) return `Factory can't be reached (${err.message}).`;
+  if (err.status === 0) return `Container Images can't be reached (${err.message}).`;
   if (err.stale) return 'Someone else changed this meanwhile, so nothing was saved. Close this, refresh and try again.';
   return err.message;
 }
@@ -184,7 +184,7 @@ export function Trouble(props: { answer: Answer<unknown>; reload: () => void }) 
       case 404:
         return 'Not found';
       default:
-        return error()?.unreachable ? "Factory can't be reached" : 'Not possible';
+        return error()?.unreachable ? "Container Images can't be reached" : 'Not possible';
     }
   };
   return (

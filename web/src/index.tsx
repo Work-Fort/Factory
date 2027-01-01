@@ -14,7 +14,7 @@ export interface MountProps {
 /** The same as in the service's /ui/health. */
 export const manifest = {
   name: 'factory',
-  label: 'Factory',
+  label: 'Container Images',
   route: '/factory',
   display: 'nav',
   icon: 'package',
