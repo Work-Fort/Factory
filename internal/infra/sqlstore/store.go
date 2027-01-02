@@ -298,7 +298,17 @@ func notFound(err error) error {
 }
 
 // tx runs fn in a write transaction, alone.
-func (s *Store) tx(ctx context.Context, fn func(querier) error) (err error) {
+func (s *Store) tx(ctx context.Context, fn func(querier) error) error {
+	return s.transact(ctx, true, fn)
+}
+
+// txShared runs fn in a write transaction, on PostgreSQL next to others. It is for
+// bytes that only the caller changes, so that nobody waits while they are written.
+func (s *Store) txShared(ctx context.Context, fn func(querier) error) error {
+	return s.transact(ctx, false, fn)
+}
+
+func (s *Store) transact(ctx context.Context, alone bool, fn func(querier) error) (err error) {
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -308,7 +318,7 @@ func (s *Store) tx(ctx context.Context, fn func(querier) error) (err error) {
 			_ = tx.Rollback() // err says what went wrong
 		}
 	}()
-	if s.postgres {
+	if s.postgres && alone {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(writeLock)); err != nil {
 			return err
 		}

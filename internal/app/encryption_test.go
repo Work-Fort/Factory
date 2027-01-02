@@ -347,9 +347,9 @@ func TestTurningEncryptionOff(t *testing.T) {
 		if err := b.set(domain.StorageS3, false); !errors.Is(err, domain.ErrInUse) {
 			b.Errorf("left the disk with encrypted copies: %v", err)
 		}
-		must(b.T, b.registry.Start(ctx))
+		must(b.T, b.registry.Start(ctx, ""))
 		b.registry.Cipher = nil
-		if err := b.registry.Start(ctx); err == nil {
+		if err := b.registry.Start(ctx, ""); err == nil {
 			b.Error("started without the key that the backup needs")
 		}
 		b.registry.Cipher = b.keys("k1")
@@ -390,7 +390,7 @@ func TestTurningEncryptionOff(t *testing.T) {
 			b.Errorf("download: %+v, %v", link, err)
 		}
 		b.registry.Cipher = nil
-		must(b.T, b.registry.Start(ctx)) // nothing needs a key any more
+		must(b.T, b.registry.Start(ctx, "")) // nothing needs a key any more
 		must(b.T, b.registry.DeleteBlob(ctx, b.target, sum("lost")))
 		if left := remote.objectsOf(b.target.key(sum("lost"))); len(left) != 0 {
 			b.Errorf("objects %q", left)
@@ -408,11 +408,11 @@ func TestKeyRotation(t *testing.T) {
 		b.synced()
 		stop()
 		b.registry.Cipher = b.keys("k2")
-		if err := b.registry.Start(ctx); err == nil || !strings.Contains(err.Error(), "k1") {
+		if err := b.registry.Start(ctx, ""); err == nil || !strings.Contains(err.Error(), "k1") {
 			b.Errorf("started without the old key: %v", err)
 		}
 		b.registry.Cipher = b.keys("k2", "k1")
-		must(b.T, b.registry.Start(ctx))
+		must(b.T, b.registry.Start(ctx, ""))
 		b.transfer()
 		must(b.T, b.blob("three"))
 		must(b.T, b.blob("two")) // again: that takes the new key
@@ -446,7 +446,7 @@ func TestEncryptionSettings(t *testing.T) {
 			b.Errorf("%d blobs are to be encrypted", n)
 		}
 		b.registry.Cipher = nil
-		if err := b.registry.Start(b.Context()); err == nil {
+		if err := b.registry.Start(b.Context(), ""); err == nil {
 			b.Error("started without the keys that the settings need")
 		}
 		// Even then nothing goes out in plain.

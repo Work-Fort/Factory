@@ -77,7 +77,8 @@ type Config struct {
 	Addr            string
 	PublicURL       string
 	DB              string
-	DataDir         string // "" to keep nothing on the disk, which needs S3
+	DataDir         string             // "" to keep nothing on the disk, which needs S3 or domain.StorageDB
+	StorageMode     domain.StorageMode // of a new database; "" to choose by what is configured
 	LogLevel        string
 	TLS             TLS
 	S3              S3
@@ -95,7 +96,8 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.Int("port", defaultPort, "port of the bearer-token listener")
 	flags.String("public-url", "", "where clients find the bearer-token listener (default: by the Host header)")
 	flags.String("db", "", "SQLite database file, or postgres:// URL (default <XDG_STATE_HOME>/factory/factory.db)")
-	flags.String("data-dir", "", "directory for blobs and unfinished uploads (default <XDG_STATE_HOME>/factory/data, or none with --s3-endpoint)")
+	flags.String("data-dir", "", "directory for blobs and unfinished uploads (default <XDG_STATE_HOME>/factory/data, or none with --s3-endpoint or --storage-mode db)")
+	flags.String("storage-mode", "", "where a new database has blobs kept: local, s3, dual or db; read once per database (default s3 with --s3-endpoint, or else local)")
 	flags.String("tls-cert", "", "server certificate of the bearer-token listener (PEM); empty serves plain HTTP")
 	flags.String("tls-key", "", "key of --tls-cert (PEM)")
 	flags.String("s3-endpoint", "", "URL of S3-compatible storage for blobs; empty keeps them in --data-dir")
@@ -160,7 +162,10 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 		DB:        v.GetString("db"),
 		DataDir:   v.GetString("data-dir"),
 		LogLevel:  v.GetString("log-level"),
-		TLS:       TLS{CertFile: v.GetString("tls-cert"), KeyFile: v.GetString("tls-key")},
+
+		StorageMode: domain.StorageMode(v.GetString("storage-mode")),
+
+		TLS: TLS{CertFile: v.GetString("tls-cert"), KeyFile: v.GetString("tls-key")},
 		S3: S3{
 			Endpoint:       v.GetString("s3-endpoint"),
 			PublicEndpoint: v.GetString("s3-public-endpoint"),
@@ -203,8 +208,9 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 		}
 		cfg.BootstrapAdmins = append(cfg.BootstrapAdmins, p)
 	}
-	// With object storage the disk is only used if it is asked for.
-	needsDir := cfg.DataDir == "" && cfg.S3.Endpoint == ""
+	// With object storage, or blobs in the database, the disk is only used if it is
+	// asked for.
+	needsDir := cfg.DataDir == "" && cfg.S3.Endpoint == "" && cfg.StorageMode != domain.StorageDB
 	if cfg.DB == "" || needsDir {
 		dir, err := xdgDir("XDG_STATE_HOME", ".local/state")
 		if err != nil {
@@ -221,6 +227,11 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 }
 
 func (c *Config) validate() error {
+	if c.StorageMode != "" {
+		if err := c.StorageMode.Check(); err != nil {
+			return fmt.Errorf("storage-mode: %w", err)
+		}
+	}
 	if (c.TLS.CertFile == "") != (c.TLS.KeyFile == "") {
 		return errors.New("tls-cert and tls-key must be set together")
 	}

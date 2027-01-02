@@ -238,7 +238,7 @@ func eachDual(t *testing.T, test func(b *bench, remote *fakeRemote)) {
 	eachBench(t, func(b *bench) {
 		remote := &fakeRemote{objects: map[domain.RemoteKey][]byte{}}
 		b.registry.Remote = remote
-		must(b.T, b.registry.Start(b.Context()))
+		must(b.T, b.registry.Start(b.Context(), ""))
 		must(b.T, b.setMode(domain.StorageDual))
 		test(b, remote)
 	})
@@ -605,7 +605,7 @@ func TestMountIsDurableFirst(t *testing.T) {
 func TestStorageModes(t *testing.T) {
 	eachBench(t, func(b *bench) {
 		ctx := b.Context()
-		must(b.T, b.registry.Start(ctx))
+		must(b.T, b.registry.Start(ctx, ""))
 		must(b.T, b.blob("old"))
 		s, err := b.control.Settings(ctx, b.me)
 		must(b.T, err)
@@ -620,7 +620,7 @@ func TestStorageModes(t *testing.T) {
 		// Object storage is configured later: that alone changes nothing.
 		remote := &fakeRemote{objects: map[domain.RemoteKey][]byte{}}
 		b.registry.Remote = remote
-		must(b.T, b.registry.Start(ctx))
+		must(b.T, b.registry.Start(ctx, ""))
 		stop := b.transfer()
 		must(b.T, b.read("old"))
 		if err := b.setMode(domain.StorageS3); !errors.Is(err, domain.ErrInUse) {
@@ -663,7 +663,7 @@ func TestStorageModes(t *testing.T) {
 		b.until("fetched", func() bool { return b.read("old") == nil })
 		stop()
 		b.registry.Remote = nil
-		must(b.T, b.registry.Start(ctx)) // the local mode needs none
+		must(b.T, b.registry.Start(ctx, "")) // the local mode needs none
 		must(b.T, b.read("old"))
 	})
 }
@@ -692,7 +692,7 @@ func TestFirstStart(t *testing.T) {
 					b.registry.Remote = &fakeRemote{objects: map[domain.RemoteKey][]byte{}}
 				}
 				for range 2 {
-					must(b.T, b.registry.Start(ctx))
+					must(b.T, b.registry.Start(ctx, ""))
 					s, err := b.db.Settings(ctx)
 					must(b.T, err)
 					got, err := b.db.Blob(ctx, b.repo.ID, sum("old"))
@@ -709,7 +709,7 @@ func TestFirstStart(t *testing.T) {
 					b.Errorf("the blob is queued: %v", waits)
 				}
 				b.registry.Remote = nil
-				if err := b.registry.Start(ctx); err == nil {
+				if err := b.registry.Start(ctx, ""); err == nil {
 					b.Error("started without the object storage that the mode needs")
 				}
 			})
@@ -840,7 +840,7 @@ func TestReplicationTriesAgain(t *testing.T) {
 		stop()
 		remote.down.Store(false)
 		b.later.Store(int64(time.Hour))
-		must(b.T, b.registry.Start(b.Context()))
+		must(b.T, b.registry.Start(b.Context(), ""))
 		b.transfer()
 		b.synced()
 		if !remote.has(b.target.key(sum("x"))) {

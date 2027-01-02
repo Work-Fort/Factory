@@ -47,7 +47,7 @@ export class APIError extends Error {
 
 // Factory's own messages, which are not in the contract of @workfort/proto.
 
-export type StorageMode = 'local' | 's3' | 'dual';
+export type StorageMode = 'local' | 's3' | 'dual' | 'db';
 
 export interface StorageStatus {
   storage_mode: StorageMode;

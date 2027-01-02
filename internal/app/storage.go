@@ -31,12 +31,22 @@ func (r *Registry) mode(set domain.Settings) domain.StorageMode {
 	return domain.StorageLocal
 }
 
+// served is where Factory serves blobs from itself in a mode, which isn't
+// StorageS3.
+func (r *Registry) served(mode domain.StorageMode) domain.ServedContent {
+	if mode == domain.StorageDB {
+		return r.Database
+	}
+	return r.Local
+}
+
 var errStop = errors.New("stop")
 
 // Start settles the storage mode, once before anything else. A database without
-// one keeps its blobs where they are: in object storage if that is configured,
+// one gets the mode wanted, if that is given and there are no blobs yet. Otherwise
+// it keeps its blobs where they are: in object storage if that is configured,
 // unless there are blobs on the disk, where only the local mode puts them.
-func (r *Registry) Start(ctx context.Context) error {
+func (r *Registry) Start(ctx context.Context, wanted domain.StorageMode) error {
 	first := r.mode(domain.Settings{})
 	if first == domain.StorageS3 && r.Local != nil {
 		err := r.Local.Walk(ctx, func(domain.BlobKey, time.Time) error { return errStop })
@@ -46,21 +56,33 @@ func (r *Registry) Start(ctx context.Context) error {
 			return err
 		}
 	}
+	if wanted != "" {
+		there, err := r.Queue.Holdings(ctx)
+		if err != nil {
+			return err
+		}
+		if there.Total.Blobs == 0 {
+			first = wanted
+		}
+	}
 	mode, err := r.Queue.StartStorage(ctx, first)
 	if err != nil {
 		return err
 	}
-	if mode != domain.StorageLocal && r.Remote == nil {
+	if wanted != "" && mode != wanted {
+		slog.Warn("storage-mode is only for a new database, and this one has another mode already", "storage_mode", mode, "ignored", wanted)
+	}
+	if mode.NeedsObjects() && r.Remote == nil {
 		return fmt.Errorf("the storage mode is %q, but s3-endpoint is not set", mode)
 	}
-	if mode != domain.StorageS3 && r.Local == nil {
+	if mode.NeedsDisk() && r.Local == nil {
 		return fmt.Errorf("the storage mode is %q, but data-dir is not set", mode)
 	}
 	if err := r.checkKeys(ctx); err != nil {
 		return err
 	}
-	if mode == domain.StorageLocal && r.Remote != nil {
-		slog.Warn("object storage is configured, but blobs are only kept on the local disk: set storage_mode to use it")
+	if !mode.NeedsObjects() && r.Remote != nil {
+		slog.Warn("object storage is configured, but no blobs are kept there: set storage_mode to use it", "storage_mode", mode)
 	}
 	return nil
 }
@@ -144,13 +166,15 @@ func (r *Registry) incident(key domain.BlobKey, what string, args ...any) {
 
 var errLost = errors.New("the content of the blob is lost")
 
-// find reads a blob from the disk. It reports false if the blob is to be read
-// from object storage instead. In the dual mode it also has it fetched then.
-func find[T any](ctx context.Context, r *Registry, set domain.Settings, key domain.BlobKey, read func(context.Context, domain.BlobKey) (T, error)) (b domain.Blob, out T, here bool, err error) {
+// find reads a blob from the disk or the database. It reports false if the blob is
+// to be read from object storage instead. In the dual mode it also has it fetched
+// then.
+func find[T any](ctx context.Context, r *Registry, set domain.Settings, key domain.BlobKey, read func(domain.ServedContent) (T, error)) (b domain.Blob, out T, here bool, err error) {
 	if b, err = r.Blobs.Blob(ctx, key.RepoID, key.Digest); err != nil {
 		return b, out, false, err
 	}
-	if r.mode(set) == domain.StorageS3 {
+	mode := r.mode(set)
+	if mode == domain.StorageS3 {
 		if !b.RemoteSynced() {
 			r.incident(key, "a blob is missing in object storage", "size", b.Size)
 			err = errLost
@@ -158,7 +182,7 @@ func find[T any](ctx context.Context, r *Registry, set domain.Settings, key doma
 		return b, out, false, err
 	}
 	for {
-		if out, err = read(ctx, key); !errors.Is(err, fs.ErrNotExist) {
+		if out, err = read(r.served(mode)); !errors.Is(err, fs.ErrNotExist) {
 			return b, out, err == nil, err
 		}
 		// Did it go because it was deleted, or pushed again meanwhile?
@@ -169,6 +193,10 @@ func find[T any](ctx context.Context, r *Registry, set domain.Settings, key doma
 		if b.Generation == was {
 			break
 		}
+	}
+	if mode == domain.StorageDB {
+		r.incident(key, "the bytes of a blob are missing in the database", "size", b.Size)
+		return b, out, false, errLost
 	}
 	if !b.RemoteSynced() || r.Remote == nil {
 		r.incident(key, "a blob is missing on the disk and was never replicated", "size", b.Size)
@@ -184,8 +212,8 @@ func (r *Registry) read(ctx context.Context, key domain.BlobKey, limit int64) ([
 	if err != nil {
 		return nil, err
 	}
-	b, body, here, err := find(ctx, r, set, key, func(ctx context.Context, key domain.BlobKey) ([]byte, error) {
-		return r.Local.Read(ctx, key, limit)
+	b, body, here, err := find(ctx, r, set, key, func(from domain.ServedContent) ([]byte, error) {
+		return from.Read(ctx, key, limit)
 	})
 	if err != nil || here {
 		return body, err
@@ -269,19 +297,26 @@ func (r *Registry) latest(ctx context.Context, key domain.BlobKey, generation in
 	}
 }
 
-// Reconcile deletes files that belong to no blob: a process that ended between
+// Reconcile deletes bytes that belong to no blob: a process that ended between
 // storing an upload and recording it left them. The client may still go on with
-// such an upload while it lasts, so its file stays as long.
+// such an upload while it lasts, so they stay as long.
 func (r *Registry) Reconcile(ctx context.Context) error {
-	if r.Local == nil {
-		return nil
-	}
 	set, err := r.Settings.Settings(ctx)
 	if err != nil {
 		return err
 	}
 	before := r.now().Add(-set.UploadTTL)
-	return r.Local.Walk(ctx, func(key domain.BlobKey, written time.Time) error {
+	if r.Local != nil {
+		err = r.reconcile(ctx, r.Local, before)
+	}
+	if r.Database != nil {
+		err = errors.Join(err, r.reconcile(ctx, r.Database, before), r.Database.Sweep(ctx))
+	}
+	return err
+}
+
+func (r *Registry) reconcile(ctx context.Context, content domain.ServedContent, before time.Time) error {
+	return content.Walk(ctx, func(key domain.BlobKey, written time.Time) error {
 		if written.After(before) {
 			return nil
 		}
@@ -293,8 +328,8 @@ func (r *Registry) Reconcile(ctx context.Context) error {
 		if _, err := r.Blobs.Blob(ctx, key.RepoID, key.Digest); !errors.Is(err, domain.ErrNotFound) {
 			return err
 		}
-		slog.Info("deleting a file that belongs to no blob", "image_repo_id", key.RepoID, "digest", key.Digest)
-		return r.Local.Delete(ctx, key)
+		slog.Info("deleting content that belongs to no blob", "image_repo_id", key.RepoID, "digest", key.Digest)
+		return content.Delete(ctx, key)
 	})
 }
 
@@ -619,8 +654,11 @@ func (r *Registry) Restore(ctx context.Context) (domain.Amount, error) {
 	if r.Remote == nil {
 		return out, domain.Invalid("storage_mode", "there is no object storage to fetch blobs from")
 	}
-	if r.mode(set) == domain.StorageS3 {
+	switch r.mode(set) {
+	case domain.StorageS3:
 		return out, fmt.Errorf("object storage is %w for every pull: in the s3 mode the disk has no blobs", domain.ErrInUse)
+	case domain.StorageDB:
+		return out, fmt.Errorf("the database is %w for every pull: in the db mode the disk has no blobs", domain.ErrInUse)
 	}
 	stored, err := r.Queue.StoredBlobs(ctx)
 	if err != nil {

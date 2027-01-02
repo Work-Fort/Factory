@@ -96,7 +96,8 @@ type SettingsStore interface {
 	// EncryptRemoteBlobs also those that it has in plain. Without, it takes back
 	// what was still to be encrypted, and leaves encrypted copies as they are. It
 	// refuses StorageS3 with ErrInUse while object storage lacks a blob, or has it
-	// encrypted.
+	// encrypted. It also refuses with ErrInUse to change to StorageDB, or from
+	// it, while there are blobs: their bytes would stay where nobody looks.
 	SaveSettings(ctx context.Context, s Settings) error
 }
 
@@ -382,7 +383,7 @@ type BlobCommitter interface {
 	Commit(ctx context.Context, u Upload, key BlobKey) error
 }
 
-// BlobContent holds the bytes of blobs on the disk.
+// BlobContent holds the bytes of blobs on the disk or in the database.
 type BlobContent interface {
 	BlobCommitter
 	Copy(ctx context.Context, from, to BlobKey) error
@@ -392,7 +393,7 @@ type BlobContent interface {
 	DeleteRepository(ctx context.Context, ns NamespaceID, repo ImageRepoID) error
 }
 
-// BlobOpener reads blobs that Factory serves itself, from local storage.
+// BlobOpener reads blobs that Factory serves itself.
 type BlobOpener interface {
 	Open(ctx context.Context, key BlobKey) (io.ReadSeekCloser, error)
 }
@@ -408,15 +409,30 @@ type StagedBlob interface {
 	Discard() error
 }
 
-// LocalContent is the local disk.
-type LocalContent interface {
+// ServedContent is storage from which Factory serves blobs itself.
+type ServedContent interface {
 	BlobContent
 	BlobOpener // fails with fs.ErrNotExist, as Read and Copy do
+	// Walk calls fn for each blob, with the time that its bytes were written.
+	Walk(ctx context.Context, fn func(key BlobKey, written time.Time) error) error
+}
+
+// LocalContent is the local disk.
+type LocalContent interface {
+	ServedContent
 	// Stage writes r aside. It fails with ErrDigestMismatch unless r is all of
 	// the blob and nothing else.
 	Stage(ctx context.Context, key BlobKey, size int64, r io.Reader) (StagedBlob, error)
-	// Walk calls fn for each blob, with the time that its bytes were written.
-	Walk(ctx context.Context, fn func(key BlobKey, written time.Time) error) error
+}
+
+// DatabaseContent is the database as a place for the bytes of blobs, and of the
+// uploads that are Database.
+type DatabaseContent interface {
+	UploadStaging
+	ServedContent
+	// Sweep deletes bytes that belong to no upload and no blob, which a process
+	// that ended while it deleted them left.
+	Sweep(ctx context.Context) error
 }
 
 // RemoteContent is object storage.
