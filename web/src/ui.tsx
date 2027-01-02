@@ -317,7 +317,7 @@ export function QuotaUsage(props: { of: { used_bytes?: number; quota_bytes?: num
   return (
     <Show when={props.of.used_bytes !== undefined} fallback={UNKNOWN}>
       <Show when={quota() > 0} fallback={`${bytes(used())} ${props.head ? 'used ' : ''}(default quota)`}>
-        <void-stack gap="tight" style={{ 'max-width': props.head ? '20rem' : '12rem' }}>
+        <void-stack gap="tight" style={{ 'max-width': props.head ? '20rem' : '14rem' }}>
           <Show
             when={props.head}
             fallback={
