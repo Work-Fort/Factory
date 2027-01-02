@@ -62,6 +62,7 @@ type Upload struct {
 	RepoID      ImageRepoID
 	Principal   string
 	Offset      int64
+	Remote      bool // its bytes wait in object storage, not on the disk
 }
 
 // Descriptor names content by digest, as OCI and Docker do.

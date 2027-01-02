@@ -19,11 +19,12 @@ is needed to start; limits and access are kept in the database.
 
 - **Database:** a SQLite file, or a `postgres://` URL in `--db`.
 - **Blobs:** in `--data-dir`, in S3-compatible storage, or in both: see
-  [Storage](#storage). Uploads always go through `--data-dir`.
+  [Storage](#storage). With PostgreSQL and S3-compatible storage Factory needs
+  [no disk](#without-a-disk).
 - **TLS:** `--tls-cert` for the main listener, and `--mtls-addr` for one that
   signs callers in by client certificate. Renewed files are read by themselves.
 - Behind a proxy that ends TLS, set `--public-url`: clients get their tokens there.
-- Run one process per database and data directory. Its locks keep garbage
+- Run one process per database, data directory and bucket prefix. Its locks keep garbage
   collection and pushes apart.
 
 `/v1/health`, `/ui/health` and `/metrics` need no sign-in.
@@ -193,6 +194,10 @@ and else with `local`. If there are blobs on the disk already it also starts wit
 api /settings -X PATCH -d '{"storage_mode": "dual"}'
 ```
 
+An upload waits where the mode keeps blobs until it is complete: in `--data-dir`,
+or in the `s3` mode in object storage, below `uploads/`. It is checked against its
+digest before it becomes a blob.
+
 In the `dual` mode a push is answered (`201`) when the disk has the blob and the
 database knows that it is still to be replicated. **Until that is done the disk
 has the only copy.** What fails is tried again after 1 second to 5 minutes, also
@@ -210,6 +215,24 @@ since a process that is killed can leave some.
 | `replication_concurrency` | 4 | uploads to object storage at a time, 1 to 32 |
 | `hydration_concurrency` | 4 | downloads back to the disk at a time, 1 to 32 |
 | `replication_stall_age_seconds` | 1800 | when waiting blobs count as stalled, at least 60 |
+
+### Without a disk
+
+With a `postgres://` URL in `--db` and with `--s3-endpoint`, leave `--data-dir` out:
+
+```sh
+factory daemon --db postgres://... --s3-endpoint https://... --s3-bucket images \
+  --s3-access-key-id ... --s3-secret-key-file /run/secrets/s3
+```
+
+Factory then writes nothing to the disk, not even temporary files, and can run with
+a read-only file system. An upload takes about 16 MiB of memory, however large the
+blob is. Only the storage mode `s3` works: the others are refused (`400`),
+and a database that is in one of them doesn't start without its `--data-dir`. The
+container image sets `FACTORY_DATA_DIR`, and `FACTORY_DB` to a file: set the first
+to an empty value, and the second to the URL.
+
+### Changing the mode
 
 Changing to `dual` queues all blobs that object storage lacks. Changing to `s3` is
 refused (`409`) while there are any, or while object storage has any

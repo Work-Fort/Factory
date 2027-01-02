@@ -22,7 +22,8 @@ import (
 const stepBytes = 8 << 20
 
 // Stores are the ports that Registry works on. Remote is nil without object
-// storage, and Cipher without a key ring.
+// storage, and Cipher without a key ring. Local and Staging are nil without a
+// disk: then there is only the mode StorageS3.
 type Stores struct {
 	Repos     domain.RepositoryResolver
 	Settings  domain.SettingsReader
@@ -149,7 +150,9 @@ func (r *Registry) Download(ctx context.Context, t Target, d domain.Digest) (Dow
 		return Download{}, err
 	}
 	key := t.key(d)
-	b, content, here, err := find(ctx, r, set, key, r.Local.Open)
+	b, content, here, err := find(ctx, r, set, key, func(ctx context.Context, key domain.BlobKey) (io.ReadSeekCloser, error) {
+		return r.Local.Open(ctx, key)
+	})
 	if err != nil || here {
 		return Download{Blob: b, Content: content}, err
 	}
@@ -188,16 +191,43 @@ func (r *Registry) dropBlob(ctx context.Context, key domain.BlobKey) {
 	}
 }
 
-// StartUpload begins an upload.
+// StartUpload begins an upload. Its bytes wait where the storage mode wants the
+// blob, and stay there if the mode changes meanwhile.
 func (r *Registry) StartUpload(ctx context.Context, t Target) (domain.Upload, error) {
+	set, err := r.Settings.Settings(ctx)
+	if err != nil {
+		return domain.Upload{}, err
+	}
 	return r.Uploads.CreateUpload(ctx, domain.Upload{NamespaceID: t.Repo.NamespaceID, RepoID: t.Repo.ID,
-		Principal: t.claims.Principal.String()})
+		Principal: t.claims.Principal.String(), Remote: r.mode(set) == domain.StorageS3})
 }
 
-// Upload returns where an upload stands. Only who started it may go on with it.
+// staging is where the bytes of an upload wait, or nil if that storage is no
+// longer configured.
+func (r *Registry) staging(u domain.Upload) domain.UploadStaging {
+	if u.Remote {
+		return r.Remote
+	}
+	return r.Staging
+}
+
+// discard deletes the bytes of an upload, if they can be reached.
+func (r *Registry) discard(ctx context.Context, u domain.Upload) error {
+	var errs []error
+	if s := r.staging(u); s != nil {
+		errs = append(errs, s.Discard(ctx, u))
+	}
+	if u.Remote && r.Staging != nil { // see fetchUpload
+		errs = append(errs, r.Staging.Discard(ctx, u))
+	}
+	return errors.Join(errs...)
+}
+
+// Upload returns where an upload stands. Only who started it may go on with it,
+// and nobody if its bytes are out of reach: the client has to start again.
 func (r *Registry) Upload(ctx context.Context, t Target, id string) (domain.Upload, error) {
 	u, err := r.Uploads.Upload(ctx, t.Repo.ID, id)
-	if err == nil && u.Principal != t.claims.Principal.String() {
+	if err == nil && (u.Principal != t.claims.Principal.String() || r.staging(u) == nil) {
 		return domain.Upload{}, domain.ErrNotFound
 	}
 	return u, err
@@ -222,10 +252,11 @@ func (r *Registry) append(ctx context.Context, t Target, id string, offset *int6
 	if err != nil {
 		return u, err
 	}
+	staging := r.staging(u)
 	for {
 		room := set.MaxBlobBytes - u.Offset
 		step := min(int64(stepBytes), max(room, 0)+1) // one more, to notice a blob that is too large
-		n, readErr := r.Staging.Append(ctx, u, io.LimitReader(body, step))
+		n, readErr := staging.Append(ctx, u, io.LimitReader(body, step))
 		if n > room {
 			r.dropUpload(ctx, u)
 			return u, fmt.Errorf("the blob is %w: the limit is %d bytes", domain.ErrTooLarge, set.MaxBlobBytes)
@@ -249,7 +280,7 @@ func (r *Registry) append(ctx context.Context, t Target, id string, offset *int6
 // dropUpload forgets an upload. Failing is no harm: the janitor tries again.
 func (r *Registry) dropUpload(ctx context.Context, u domain.Upload) {
 	ctx = context.WithoutCancel(ctx)
-	err := r.Staging.Discard(ctx, u)
+	err := r.discard(ctx, u)
 	if err == nil {
 		err = r.Uploads.DeleteUpload(ctx, u.ID)
 	}
@@ -281,11 +312,7 @@ func (r *Registry) Finish(ctx context.Context, t Target, id string, offset *int6
 	if err != nil {
 		return err
 	}
-	content, err := r.home(ctx)
-	if err != nil {
-		return err
-	}
-	if err := content.Commit(ctx, u, t.key(d)); err != nil {
+	if err := r.commit(ctx, u, t.key(d)); err != nil {
 		if errors.Is(err, domain.ErrDigestMismatch) {
 			r.dropUpload(ctx, u)
 		}
@@ -294,17 +321,41 @@ func (r *Registry) Finish(ctx context.Context, t Target, id string, offset *int6
 	return r.finish(ctx, u, d)
 }
 
-// home is where the bytes of a push go first. It needs the barrier, which the
-// storage mode changes behind.
-func (r *Registry) home(ctx context.Context) (domain.BlobCommitter, error) {
+// commit makes an upload a blob where the storage mode wants it first. It needs
+// the barrier, which the mode changes behind.
+func (r *Registry) commit(ctx context.Context, u domain.Upload, key domain.BlobKey) error {
 	set, err := r.Settings.Settings(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if r.mode(set) == domain.StorageS3 {
-		return r.Remote, nil
+		return r.Remote.Commit(ctx, u, key)
 	}
-	return r.Local, nil
+	if u.Remote {
+		if err := r.fetchUpload(ctx, u); err != nil {
+			return err
+		}
+	}
+	if err := r.Local.Commit(ctx, u, key); err != nil || !u.Remote {
+		return err
+	}
+	return r.Remote.Discard(ctx, u)
+}
+
+// fetchUpload copies an upload to the disk that began before the storage mode
+// left StorageS3. If it is gone, Commit knows whether it was committed before.
+func (r *Registry) fetchUpload(ctx context.Context, u domain.Upload) error {
+	content, err := r.Remote.OpenUpload(ctx, u)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	start := u
+	start.Offset = 0
+	_, err = r.Staging.Append(ctx, start, content)
+	return errors.Join(err, content.Close())
 }
 
 func (r *Registry) finish(ctx context.Context, u domain.Upload, d domain.Digest) error {
@@ -322,7 +373,7 @@ func (r *Registry) Cancel(ctx context.Context, t Target, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := r.Staging.Discard(ctx, u); err != nil {
+	if err := r.discard(ctx, u); err != nil {
 		return err
 	}
 	return r.Uploads.DeleteUpload(ctx, id)
@@ -366,7 +417,7 @@ func (r *Registry) Mount(ctx context.Context, t Target, from string, d domain.Di
 	err = r.copyBlob(ctx, source.key(d), t, b)
 	if errors.Is(err, fs.ErrNotExist) {
 		// The source isn't on the disk, so the client has to upload the blob.
-		if b.RemoteSynced() && r.Remote != nil {
+		if b.RemoteSynced() && r.Remote != nil && r.Local != nil {
 			r.transfers.want(source.key(d), b.Generation)
 		}
 		return false, nil
@@ -618,7 +669,10 @@ func (r *Registry) remove(ctx context.Context, m domain.Removal) error {
 	cut, release := r.transfers.stop(scope{repo: m.RepoID})
 	defer release()
 	defer r.repos.alone(string(m.RepoID))()
-	err := r.Local.DeleteRepository(ctx, m.NamespaceID, m.RepoID)
+	var err error
+	if r.Local != nil {
+		err = r.Local.DeleteRepository(ctx, m.NamespaceID, m.RepoID)
+	}
 	if r.Remote != nil {
 		within, cancel := context.WithTimeout(ctx, clearTimeout)
 		defer cancel()

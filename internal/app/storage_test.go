@@ -118,6 +118,16 @@ func (f *fakeRemote) DeleteRepository(_ context.Context, _ domain.NamespaceID, r
 	return nil
 }
 
+func (f *fakeRemote) Append(context.Context, domain.Upload, io.Reader) (int64, error) {
+	return 0, errors.New("an upload went to object storage")
+}
+
+func (f *fakeRemote) Discard(context.Context, domain.Upload) error { return nil }
+
+func (f *fakeRemote) OpenUpload(context.Context, domain.Upload) (io.ReadCloser, error) {
+	return nil, errors.New("there are no uploads in object storage")
+}
+
 func (f *fakeRemote) Commit(context.Context, domain.Upload, domain.BlobKey) error {
 	return errors.New("a push went straight to object storage")
 }
