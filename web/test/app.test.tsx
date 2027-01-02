@@ -182,6 +182,7 @@ describe('the encryption switch', () => {
     [{ encryption_configured: false }, 'the service has no encryption keys'],
     [{ storage_mode: 's3' as const }, 'object storage has the only copy'],
     [{ storage_mode: 'local' as const }, 'without an offsite backup'],
+    [{ storage_mode: 'db' as const }, 'without an offsite backup'],
   ])('is off limits with %o', async (more, why) => {
     now = status(more);
     await open('/storage');
@@ -295,6 +296,36 @@ describe('the settings', () => {
     await send(field.querySelector('void-input')!, 'void-input', { value: '8' });
     await send(button('Save settings').closest('form')!, 'submit');
     expect(changes()).toEqual([['PATCH', '/settings', { replication_concurrency: 8 }]]);
+  });
+
+  const choose = async (mode: string) => {
+    const select = row('Storage mode').querySelector('select')!;
+    select.value = mode;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    await send(button('Save settings').closest('form')!, 'submit');
+  };
+
+  it('can keep blobs in the database', async () => {
+    await open('/storage');
+    expect([...row('Storage mode').querySelectorAll('option')].map((o) => o.textContent)).toContain('Database');
+    expect(text()).not.toContain('inside the Factory database');
+    await choose('db');
+    expect(changes()).toEqual([['PATCH', '/settings', { storage_mode: 'db' }]]);
+    expect(row('Storage mode').querySelector('void-field-helper')!.textContent).toBe('Stores image data inside the Factory database.');
+    expect(text()).toContain('No offsite backup');
+  });
+
+  it.each([
+    ['s3', 'invalid storage_mode: "s3" needs object storage, which --s3-endpoint configures', 'This needs object storage'],
+    ['local', 'invalid storage_mode: "local" needs a local disk, which --data-dir configures', 'needs a local disk'],
+  ])('say what %s lacks', async (mode, message, why) => {
+    now = status({ storage_mode: 'db' });
+    const before = answer;
+    answer = (call) => (call.method === 'PATCH' ? [400, { code: 'FACTORY_ERROR_CODE_INVALID_ARGUMENT', message, field: 'storage_mode' }] : before(call));
+    await open('/storage');
+    await choose(mode);
+    expect(row('Storage mode').querySelector('void-field')!.getAttribute('error') ?? text()).toContain(why);
   });
 });
 

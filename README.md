@@ -18,9 +18,9 @@ Every flag of `factory daemon --help` can also be set in the environment
 is needed to start; limits and access are kept in the database.
 
 - **Database:** a SQLite file, or a `postgres://` URL in `--db`.
-- **Blobs:** in `--data-dir`, in S3-compatible storage, or in both: see
-  [Storage](#storage). With PostgreSQL and S3-compatible storage Factory needs
-  [no disk](#without-a-disk).
+- **Blobs:** in `--data-dir`, in S3-compatible storage, in both, or in the database:
+  see [Storage](#storage). With PostgreSQL, and blobs in S3-compatible storage or the
+  database, Factory needs [no disk](#without-a-disk).
 - **TLS:** `--tls-cert` for the main listener, and `--mtls-addr` for one that
   signs callers in by client certificate. Renewed files are read by themselves.
 - Behind a proxy that ends TLS, set `--public-url`: clients get their tokens there.
@@ -185,18 +185,20 @@ such as Cloudflare R2. The setting `storage_mode` says what it is used for:
 | `local` | in `--data-dir` | from the disk |
 | `s3` | in object storage | by a signed link (`307`) |
 | `dual` | in `--data-dir`, and copied to object storage in the background | from the disk, or by a signed link if it isn't there |
+| `db` | in the [database](#in-the-database) | from the database |
 
-A database that has no mode yet starts with `s3` if object storage is configured,
-and else with `local`. If there are blobs on the disk already it also starts with
-`local`: adding object storage changes nothing until you choose a mode.
+A database that has no mode yet starts with that of `--storage-mode`, or without that
+with `s3` if object storage is configured, and else with `local`. If there are blobs
+on the disk already it also starts with `local`: adding object storage changes nothing
+until you choose a mode. Later `--storage-mode` changes nothing; the setting does.
 
 ```sh
 api /settings -X PATCH -d '{"storage_mode": "dual"}'
 ```
 
-An upload waits where the mode keeps blobs until it is complete: in `--data-dir`,
-or in the `s3` mode in object storage, below `uploads/`. It is checked against its
-digest before it becomes a blob.
+An upload waits where the mode keeps blobs until it is complete: in `--data-dir`, in
+the `s3` mode in object storage, below `uploads/`, or in the `db` mode in the database.
+It is checked against its digest before it becomes a blob.
 
 In the `dual` mode a push is answered (`201`) when the disk has the blob and the
 database knows that it is still to be replicated. **Until that is done the disk
@@ -216,19 +218,42 @@ since a process that is killed can leave some.
 | `hydration_concurrency` | 4 | downloads back to the disk at a time, 1 to 32 |
 | `replication_stall_age_seconds` | 1800 | when waiting blobs count as stalled, at least 60 |
 
+### In the database
+
+The `db` mode keeps blobs and unfinished uploads in SQLite or PostgreSQL, next to
+everything else, so a backup of the database is a backup of the registry. It needs
+neither `--data-dir` nor object storage:
+
+```sh
+factory daemon --storage-mode db
+```
+
+Keep `--storage-mode db` at every start: without it, and without `--s3-endpoint`,
+`--data-dir` gets its default and the directory is made, though nothing is kept there.
+
+Blobs are stored in pieces of 4 MiB, so an upload or download takes little memory
+however large the blob is, and a layer that is mounted from another repository is
+stored once. Every pull goes through Factory and the database. For a busy registry,
+or a large one, the other modes are faster. What is deleted makes room for new blobs,
+but doesn't shrink the files of the database by itself: that takes a `VACUUM` of
+SQLite, or a `VACUUM FULL` of PostgreSQL.
+
 ### Without a disk
 
-With a `postgres://` URL in `--db` and with `--s3-endpoint`, leave `--data-dir` out:
+With a `postgres://` URL in `--db`, and with `--s3-endpoint` or `--storage-mode db`,
+leave `--data-dir` out:
 
 ```sh
 factory daemon --db postgres://... --s3-endpoint https://... --s3-bucket images \
   --s3-access-key-id ... --s3-secret-key-file /run/secrets/s3
+factory daemon --db postgres://... --storage-mode db
 ```
 
 Factory then writes nothing to the disk, not even temporary files, and can run with
-a read-only file system. An upload takes about 16 MiB of memory, however large the
-blob is. Only the storage mode `s3` works: the others are refused (`400`),
-and a database that is in one of them doesn't start without its `--data-dir`. The
+a read-only file system. With object storage an upload takes about 16 MiB of memory,
+however large the blob is. Only the storage modes `s3` and `db` work: the others are
+refused (`400`), and a database that is in one of them doesn't start without its
+`--data-dir`. The
 container image sets `FACTORY_DATA_DIR`, and `FACTORY_DB` to a file: set the first
 to an empty value, and the second to the URL.
 
@@ -239,6 +264,11 @@ refused (`409`) while there are any, or while object storage has any
 [encrypted](#encrypted-backup). The mode changes when the pushes under way
 have ended, and others wait meanwhile, as during a collection. After leaving `s3`
 or `dual`, keep object storage configured: blobs may only be there.
+
+Nothing moves blobs into the database or out of it. So changing to `db`, or from it,
+is refused (`409`) while there are any blobs, and uploads under way have to begin
+again. To move a registry, start another Factory in the mode that you want, and copy
+the images there [by their digest](#import-images-of-others).
 
 `/metrics` has `factory_blob_replication_pending_blobs`, `_pending_bytes`,
 `_oldest_age_seconds`, `_stalled` and `_total{result}`, and

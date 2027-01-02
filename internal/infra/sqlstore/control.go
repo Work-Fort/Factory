@@ -460,6 +460,9 @@ func (s *Store) SaveSettings(ctx context.Context, v domain.Settings) error {
 		return err
 	}
 	return s.tx(ctx, func(q querier) error {
+		if err := q.sameDatabase(ctx, v.StorageMode); err != nil {
+			return err
+		}
 		if err := q.exec(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
 			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, "settings", string(body)); err != nil {
 			return err

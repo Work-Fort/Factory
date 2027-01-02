@@ -77,7 +77,7 @@ type stateless struct {
 	log   *bytes.Buffer // read it when the daemon has ended
 }
 
-func startStateless(t *testing.T, db string, s3 *config.S3) *stateless {
+func startStateless(t *testing.T, db string, s3 *config.S3, flags ...string) *stateless {
 	t.Helper()
 	i := newIssuer(t)
 	s := &stateless{ended: make(chan error, 1), log: &bytes.Buffer{}}
@@ -105,6 +105,7 @@ func startStateless(t *testing.T, db string, s3 *config.S3) *stateless {
 	must(t, err)
 	must(t, l.Close()) // the daemon has its own
 	args := []string{"--db=" + db, "--log-level=error", "--oidc-issuer=" + i.URL, "--oidc-audiences=" + audience, "--bootstrap-admin=user:admin"}
+	args = append(args, flags...)
 	if s3 != nil {
 		args = append(args, "--s3-endpoint="+s3.Endpoint, "--s3-public-endpoint="+s3.PublicEndpoint, "--s3-region="+s3.Region, "--s3-bucket="+s3.Bucket,
 			"--s3-access-key-id="+s3.AccessKeyID, "--s3-secret-key-file="+s3.SecretKeyFile, "--s3-path-style")

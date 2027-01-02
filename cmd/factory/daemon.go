@@ -102,7 +102,7 @@ func runDaemon(ctx context.Context, cfg *config.Config, listen listenFunc) (err 
 		return err
 	}
 	stores := app.Stores{Repos: store, Settings: store, Uploads: store, Blobs: store, Manifests: store, Removals: store, Trash: store,
-		Queue: store, Retention: store}
+		Queue: store, Retention: store, Database: store.Contents()}
 	var staging blobs3.Staging
 	if files != nil { // or the interfaces would hold a nil pointer
 		stores.Staging, stores.Local, staging = files, files, files
@@ -124,7 +124,7 @@ func runDaemon(ctx context.Context, cfg *config.Config, listen listenFunc) (err 
 
 	auth := app.NewAuthorizer(store, projects)
 	registry := app.NewRegistry(stores, auth, registryTokens, time.Now)
-	if err := registry.Start(ctx); err != nil {
+	if err := registry.Start(ctx, cfg.StorageMode); err != nil {
 		return fmt.Errorf("blob storage: %w", err)
 	}
 	background.Go(func() { registry.Run(ctx) })

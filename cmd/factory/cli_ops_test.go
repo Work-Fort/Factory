@@ -249,7 +249,7 @@ func TestCLIGCAndStorageParity(t *testing.T) {
 		contains(t, c.run("storage", "set-settings", "--encrypt-remote-blobs", "--hydration-concurrency", "2", "--replication-stall-age", "120"), "dual", "yes", "2m0s")
 		c.refused(400, "", "storage", "set-settings", "--replication-concurrency", "0") // it was given, so it is sent
 		c.unsent("at least one", "storage", "set-settings")
-		c.unsent("local or dual or s3", "storage", "set-settings", "--mode", "tape")
+		c.unsent("local or dual or s3 or db", "storage", "set-settings", "--mode", "tape")
 
 		kept := p.tagged("kept", "v1")
 		loose := p.pushBlob(p.name, p.push, []byte("nothing leads here"))

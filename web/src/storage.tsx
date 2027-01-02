@@ -17,6 +17,7 @@ const MODES: { value: StorageMode; label: string }[] = [
   { value: 'local', label: 'Local disk only' },
   { value: 'dual', label: 'Local disk, copied to object storage' },
   { value: 's3', label: 'Object storage only' },
+  { value: 'db', label: 'Database' },
 ];
 
 const blobs = (n: number, size: number) => `${plural(n, 'blob')} (${bytes(size)})`;
@@ -92,7 +93,7 @@ function Status(props: { status: StorageStatus }) {
                 Replicating
               </void-state>
             </Match>
-            <Match when={s().storage_mode === 'local'}>
+            <Match when={s().storage_mode === 'local' || s().storage_mode === 'db'}>
               <void-state>No offsite backup</void-state>
             </Match>
           </Switch>
@@ -144,7 +145,7 @@ function blocked(s: StorageStatus): JSX.Element {
   if (s.storage_mode === 's3') {
     return 'Not available while object storage has the only copy, since clients can only download from it directly. Set the storage mode to “Local disk, copied to object storage” first.';
   }
-  if (s.storage_mode === 'local') return 'Not available without an offsite backup. Set the storage mode to “Local disk, copied to object storage” first.';
+  if (s.storage_mode === 'local' || s.storage_mode === 'db') return 'Not available without an offsite backup. Set the storage mode to “Local disk, copied to object storage” first.';
   return '';
 }
 
@@ -447,7 +448,9 @@ function SettingsForm(props: { client: Client; settings: Settings; changed: () =
       await props.client.changeSettings(change());
       props.changed();
     } catch (err) {
-      if (!refusals.take(err)) setError(problem(err));
+      // The words at the field are only about object storage; a mode may lack the disk.
+      const why = problem(err);
+      if (!why.includes('--s3-endpoint') || !refusals.take(err)) setError(why);
     } finally {
       setBusy(false);
     }
@@ -483,6 +486,9 @@ function SettingsForm(props: { client: Client; settings: Settings; changed: () =
                     </For>
                   </select>
                 </void-select>
+                <Show when={draft().storage_mode === 'db'}>
+                  <void-field-helper>Stores image data inside the Factory database.</void-field-helper>
+                </Show>
               </void-field>
             </void-row>
             <For each={NUMBERS}>

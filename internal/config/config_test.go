@@ -61,6 +61,24 @@ func TestObjectStorageNeedsNoDirectory(t *testing.T) {
 	}
 }
 
+// TestBlobsInTheDatabaseNeedNoDirectory, and then none is made up.
+func TestBlobsInTheDatabaseNeedNoDirectory(t *testing.T) {
+	db := strings.Fields("--db=postgres://db.example/factory --storage-mode=db")
+	if c, err := load(t, db...); err != nil || c.DataDir != "" || c.StorageMode != "db" {
+		t.Errorf("%+v, %v", c, err)
+	}
+	if c, err := load(t, append(db, "--data-dir=/blobs")...); err != nil || c.DataDir != "/blobs" {
+		t.Errorf("%+v, %v", c, err)
+	}
+	if c, err := load(t, "--storage-mode=local"); err != nil || c.DataDir != "/state/factory/data" {
+		t.Errorf("%+v, %v", c, err)
+	}
+	t.Setenv("FACTORY_STORAGE_MODE", "db")
+	if c, err := load(t); err != nil || c.DataDir != "" || c.DB != "/state/factory/factory.db" {
+		t.Errorf("by the environment: %+v, %v", c, err)
+	}
+}
+
 func TestRefusesHalfSettings(t *testing.T) {
 	s3 := "--s3-endpoint=https://s3.example --s3-bucket=b --s3-access-key-id=i --s3-secret-key-file=f"
 	if _, err := load(t, strings.Fields(s3)...); err != nil {
@@ -72,7 +90,7 @@ func TestRefusesHalfSettings(t *testing.T) {
 	for _, args := range []string{
 		"--tls-cert=x", "--mtls-addr=:1", "--s3-bucket=b", "--s3-encryption-key-file=k", "--s3-endpoint=https://s3.example", strings.Replace(s3, "https", "http", 1),
 		"--public-url=http://registry.example", "--oidc-issuer=https://id.example", "--oidc-issuer=http://id.example --oidc-audiences=a",
-		"--hive-ca-cert=x", "--bootstrap-admin=key:x", "--bootstrap-admin=project:x", "--port=0",
+		"--hive-ca-cert=x", "--bootstrap-admin=key:x", "--bootstrap-admin=project:x", "--port=0", "--storage-mode=tape",
 	} {
 		if _, err := load(t, strings.Fields(args)...); err == nil {
 			t.Errorf("took %s", args)

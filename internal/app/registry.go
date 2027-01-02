@@ -23,7 +23,7 @@ const stepBytes = 8 << 20
 
 // Stores are the ports that Registry works on. Remote is nil without object
 // storage, and Cipher without a key ring. Local and Staging are nil without a
-// disk: then there is only the mode StorageS3.
+// disk: then there are only the modes StorageS3 and StorageDB.
 type Stores struct {
 	Repos     domain.RepositoryResolver
 	Settings  domain.SettingsReader
@@ -37,6 +37,7 @@ type Stores struct {
 	Staging   domain.UploadStaging
 	Local     domain.LocalContent
 	Remote    domain.RemoteContent
+	Database  domain.DatabaseContent
 	Cipher    domain.BlobCipher
 }
 
@@ -150,8 +151,8 @@ func (r *Registry) Download(ctx context.Context, t Target, d domain.Digest) (Dow
 		return Download{}, err
 	}
 	key := t.key(d)
-	b, content, here, err := find(ctx, r, set, key, func(ctx context.Context, key domain.BlobKey) (io.ReadSeekCloser, error) {
-		return r.Local.Open(ctx, key)
+	b, content, here, err := find(ctx, r, set, key, func(from domain.ServedContent) (io.ReadSeekCloser, error) {
+		return from.Open(ctx, key)
 	})
 	if err != nil || here {
 		return Download{Blob: b, Content: content}, err
@@ -198,14 +199,18 @@ func (r *Registry) StartUpload(ctx context.Context, t Target) (domain.Upload, er
 	if err != nil {
 		return domain.Upload{}, err
 	}
+	mode := r.mode(set)
 	return r.Uploads.CreateUpload(ctx, domain.Upload{NamespaceID: t.Repo.NamespaceID, RepoID: t.Repo.ID,
-		Principal: t.claims.Principal.String(), Remote: r.mode(set) == domain.StorageS3})
+		Principal: t.claims.Principal.String(), Remote: mode == domain.StorageS3, Database: mode == domain.StorageDB})
 }
 
 // staging is where the bytes of an upload wait, or nil if that storage is no
 // longer configured.
 func (r *Registry) staging(u domain.Upload) domain.UploadStaging {
-	if u.Remote {
+	switch {
+	case u.Database:
+		return r.Database
+	case u.Remote:
 		return r.Remote
 	}
 	return r.Staging
@@ -224,13 +229,21 @@ func (r *Registry) discard(ctx context.Context, u domain.Upload) error {
 }
 
 // Upload returns where an upload stands. Only who started it may go on with it,
-// and nobody if its bytes are out of reach: the client has to start again.
+// and nobody if its bytes are out of reach, or if the storage mode went to or from
+// StorageDB since: the client has to start again.
 func (r *Registry) Upload(ctx context.Context, t Target, id string) (domain.Upload, error) {
 	u, err := r.Uploads.Upload(ctx, t.Repo.ID, id)
-	if err == nil && (u.Principal != t.claims.Principal.String() || r.staging(u) == nil) {
+	if err != nil {
+		return u, err
+	}
+	set, err := r.Settings.Settings(ctx)
+	if err != nil {
+		return domain.Upload{}, err
+	}
+	if u.Principal != t.claims.Principal.String() || r.staging(u) == nil || u.Database != (r.mode(set) == domain.StorageDB) {
 		return domain.Upload{}, domain.ErrNotFound
 	}
-	return u, err
+	return u, nil
 }
 
 // Append adds body to an upload. With an offset, the upload must be there. What
@@ -328,8 +341,11 @@ func (r *Registry) commit(ctx context.Context, u domain.Upload, key domain.BlobK
 	if err != nil {
 		return err
 	}
-	if r.mode(set) == domain.StorageS3 {
+	switch r.mode(set) {
+	case domain.StorageS3:
 		return r.Remote.Commit(ctx, u, key)
+	case domain.StorageDB:
+		return r.Database.Commit(ctx, u, key)
 	}
 	if u.Remote {
 		if err := r.fetchUpload(ctx, u); err != nil {
@@ -440,9 +456,9 @@ func (r *Registry) copyBlob(ctx context.Context, from domain.BlobKey, t Target, 
 	defer r.uploads.alone(u.ID)()
 	if err = r.Uploads.AdvanceUpload(ctx, u.ID, 0, b.Size); err == nil {
 		u.Offset = b.Size
-		switch {
-		case r.mode(set) != domain.StorageS3:
-			err = r.Local.Copy(ctx, from, t.key(b.Digest))
+		switch mode := r.mode(set); {
+		case mode != domain.StorageS3:
+			err = r.served(mode).Copy(ctx, from, t.key(b.Digest))
 		case b.Remote.Format == domain.RemotePlain:
 			err = r.Remote.Copy(ctx, domain.RemoteKey{BlobKey: from, Object: b.Remote.Object}, t.key(b.Digest))
 		default:
@@ -672,6 +688,9 @@ func (r *Registry) remove(ctx context.Context, m domain.Removal) error {
 	var err error
 	if r.Local != nil {
 		err = r.Local.DeleteRepository(ctx, m.NamespaceID, m.RepoID)
+	}
+	if r.Database != nil {
+		err = errors.Join(err, r.Database.DeleteRepository(ctx, m.NamespaceID, m.RepoID))
 	}
 	if r.Remote != nil {
 		within, cancel := context.WithTimeout(ctx, clearTimeout)

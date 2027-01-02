@@ -161,8 +161,8 @@ func storageCommand() *cobra.Command {
 
 func setSettingsCommand() *cobra.Command {
 	set := &cobra.Command{Use: "set-settings", Short: "Change how blobs are stored; what is left out stays as it is", Args: cobra.NoArgs}
-	mode := &choice{of: []string{"local", "dual", "s3"}}
-	set.Flags().Var(mode, "mode", "keep blobs on the disk, on both, or in object storage")
+	mode := &choice{of: []string{"local", "dual", "s3", "db"}}
+	set.Flags().Var(mode, "mode", "keep blobs on the disk, on both, in object storage, or in the database")
 	encrypt := set.Flags().Bool("encrypt-remote-blobs", false, "encrypt what goes to object storage")
 	replication := set.Flags().Int("replication-concurrency", 0, "how many blobs to copy to object storage at once")
 	hydration := set.Flags().Int("hydration-concurrency", 0, "how many blobs to fetch from object storage at once")

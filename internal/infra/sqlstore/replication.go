@@ -150,10 +150,27 @@ func (q querier) enqueueBlob(ctx context.Context, repo domain.ImageRepoID, d dom
 		now(), target, repo, d)
 }
 
+// sameDatabase refuses to change to the mode next if that would take the blobs
+// that there are into the database, or out of it. Nothing moves their bytes.
+func (q querier) sameDatabase(ctx context.Context, next domain.StorageMode) error {
+	was, err := q.settings(ctx)
+	if err != nil || (was.StorageMode == domain.StorageDB) == (next == domain.StorageDB) {
+		return err
+	}
+	var blobs int64
+	if err := q.row(ctx, `SELECT COUNT(*) FROM blobs`).Scan(&blobs); err != nil || blobs == 0 {
+		return err
+	}
+	if next == domain.StorageDB {
+		return fmt.Errorf("the storage mode %q is %w: %d blobs are not in the database, and nothing moves them there", was.StorageMode, domain.ErrInUse, blobs)
+	}
+	return fmt.Errorf("the storage mode %q is %w: %d blobs are only in the database, and nothing moves them out", was.StorageMode, domain.ErrInUse, blobs)
+}
+
 // applyStorage makes the queue fit the settings.
 func (q querier) applyStorage(ctx context.Context, set domain.Settings) error {
 	switch {
-	case set.StorageMode == domain.StorageLocal:
+	case !set.StorageMode.NeedsObjects():
 		return q.exec(ctx, `DELETE FROM blob_replications`)
 	case set.StorageMode == domain.StorageS3:
 		var encrypted, missing int64

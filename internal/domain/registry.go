@@ -125,7 +125,23 @@ const (
 	StorageLocal StorageMode = "local" // on the local disk
 	StorageS3    StorageMode = "s3"    // in object storage only
 	StorageDual  StorageMode = "dual"  // on the local disk first, and then in object storage too
+	StorageDB    StorageMode = "db"    // in the database, next to everything else
 )
+
+// Check refuses what is no storage mode.
+func (m StorageMode) Check() error {
+	switch m {
+	case StorageLocal, StorageS3, StorageDual, StorageDB:
+		return nil
+	}
+	return fmt.Errorf(`%w setting: storage_mode must be "local", "s3", "dual" or "db"`, ErrInvalid)
+}
+
+// NeedsDisk reports whether blobs are kept on the local disk.
+func (m StorageMode) NeedsDisk() bool { return m == StorageLocal || m == StorageDual }
+
+// NeedsObjects reports whether blobs are kept in object storage.
+func (m StorageMode) NeedsObjects() bool { return m == StorageS3 || m == StorageDual }
 
 // Settings are the runtime settings, kept in the database.
 type Settings struct {
@@ -164,9 +180,10 @@ const maxConcurrency = 32
 // Check refuses settings that would break the service or its limits.
 func (s Settings) Check() error {
 	bad := func(what string) error { return fmt.Errorf("%w setting: %s", ErrInvalid, what) }
+	if err := s.StorageMode.Check(); err != nil {
+		return err
+	}
 	switch {
-	case s.StorageMode != StorageLocal && s.StorageMode != StorageS3 && s.StorageMode != StorageDual:
-		return bad(`storage_mode must be "local", "s3" or "dual"`)
 	case s.ReplicationConcurrency < 1 || s.ReplicationConcurrency > maxConcurrency:
 		return bad("replication_concurrency must be between 1 and 32")
 	case s.HydrationConcurrency < 1 || s.HydrationConcurrency > maxConcurrency:

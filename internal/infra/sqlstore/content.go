@@ -52,10 +52,10 @@ func (q querier) use(ctx context.Context, repo domain.ImageRepoID, bytes int64) 
 	return q.execOne(ctx, `UPDATE repositories SET used_bytes = used_bytes + ? WHERE id = ?`, bytes, repo)
 }
 
-const selectUpload = `SELECT u.id, r.namespace_id, u.repo_id, u.principal, u.size, u.staged_remote FROM uploads u JOIN repositories r ON r.id = u.repo_id`
+const selectUpload = `SELECT u.id, r.namespace_id, u.repo_id, u.principal, u.size, u.staged_remote, u.staged_db FROM uploads u JOIN repositories r ON r.id = u.repo_id`
 
 func scanUpload(scan func(...any) error) (u domain.Upload, err error) {
-	return u, notFound(scan(&u.ID, &u.NamespaceID, &u.RepoID, &u.Principal, &u.Offset, &u.Remote))
+	return u, notFound(scan(&u.ID, &u.NamespaceID, &u.RepoID, &u.Principal, &u.Offset, &u.Remote, &u.Database))
 }
 
 // CreateUpload implements domain.UploadStore.
@@ -65,8 +65,8 @@ func (s *Store) CreateUpload(ctx context.Context, u domain.Upload) (domain.Uploa
 		if _, err := q.repository(ctx, u.RepoID); err != nil {
 			return err
 		}
-		return q.exec(ctx, `INSERT INTO uploads (id, repo_id, principal, staged_remote, updated_at) VALUES (?, ?, ?, ?, ?)`,
-			u.ID, u.RepoID, u.Principal, flag(u.Remote), now())
+		return q.exec(ctx, `INSERT INTO uploads (id, repo_id, principal, staged_remote, staged_db, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			u.ID, u.RepoID, u.Principal, flag(u.Remote), flag(u.Database), now())
 	})
 }
 

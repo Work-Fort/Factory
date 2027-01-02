@@ -523,6 +523,9 @@ func (r *Registry) removeBlob(ctx context.Context, key domain.BlobKey) (bool, er
 	if r.Local != nil {
 		err = r.Local.Delete(ctx, key)
 	}
+	if r.Database != nil {
+		err = errors.Join(err, r.Database.Delete(ctx, key))
+	}
 	if r.Remote != nil {
 		within, cancel := context.WithTimeout(ctx, removeTimeout)
 		defer cancel()
