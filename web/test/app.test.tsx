@@ -1208,10 +1208,10 @@ describe('what is missing', () => {
 });
 
 describe('the Voidable packages', () => {
-  it('TestVoidableVersionPinnedExact0950AndFieldHelpersUseChildElement', async () => {
+  it('TestVoidableVersionPinnedExact0971AndFieldHelpersUseChildElement', async () => {
     // Scope shares one copy of the components, so every remote pins the same one.
     const { dependencies, devDependencies } = packageJSON;
-    expect({ ...dependencies, ...devDependencies }).toMatchObject({ '@voidable/ui': '0.95.0', '@voidable/theme': '0.95.0', '@voidable/cli': '0.95.0' });
+    expect({ ...dependencies, ...devDependencies }).toMatchObject({ '@voidable/ui': '0.97.1', '@voidable/theme': '0.97.1', '@voidable/cli': '0.97.1' });
 
     const helper = (label: string) => [...field(label).querySelectorAll(':scope > void-field-helper')].map((h) => h.textContent);
     const none = () => expect(el.querySelector('void-field[helper]')).toBeNull();
