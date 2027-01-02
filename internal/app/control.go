@@ -576,6 +576,9 @@ func (c *Control) ChangeSettings(ctx context.Context, by domain.Caller, change f
 	if next.StorageMode != domain.StorageLocal && c.registry.Remote == nil {
 		return now, domain.Invalid("storage_mode", "%q needs object storage, which --s3-endpoint configures", next.StorageMode)
 	}
+	if next.StorageMode != domain.StorageS3 && c.registry.Local == nil {
+		return now, domain.Invalid("storage_mode", "%q needs a local disk, which --data-dir configures", next.StorageMode)
+	}
 	if next.EncryptRemoteBlobs {
 		switch {
 		case now.EncryptRemoteBlobs && next.StorageMode == domain.StorageS3:

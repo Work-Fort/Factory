@@ -38,7 +38,7 @@ var errStop = errors.New("stop")
 // unless there are blobs on the disk, where only the local mode puts them.
 func (r *Registry) Start(ctx context.Context) error {
 	first := r.mode(domain.Settings{})
-	if first == domain.StorageS3 {
+	if first == domain.StorageS3 && r.Local != nil {
 		err := r.Local.Walk(ctx, func(domain.BlobKey, time.Time) error { return errStop })
 		if errors.Is(err, errStop) {
 			first = domain.StorageLocal
@@ -52,6 +52,9 @@ func (r *Registry) Start(ctx context.Context) error {
 	}
 	if mode != domain.StorageLocal && r.Remote == nil {
 		return fmt.Errorf("the storage mode is %q, but s3-endpoint is not set", mode)
+	}
+	if mode != domain.StorageS3 && r.Local == nil {
+		return fmt.Errorf("the storage mode is %q, but data-dir is not set", mode)
 	}
 	if err := r.checkKeys(ctx); err != nil {
 		return err
@@ -270,6 +273,9 @@ func (r *Registry) latest(ctx context.Context, key domain.BlobKey, generation in
 // storing an upload and recording it left them. The client may still go on with
 // such an upload while it lasts, so its file stays as long.
 func (r *Registry) Reconcile(ctx context.Context) error {
+	if r.Local == nil {
+		return nil
+	}
 	set, err := r.Settings.Settings(ctx)
 	if err != nil {
 		return err
@@ -299,7 +305,7 @@ const transferEvery = 2 * time.Second
 // returns when the last copy has stopped. No copy holds the barrier, or the lock
 // of a repository while bytes are on their way.
 func (r *Registry) Transfer(ctx context.Context) {
-	if r.Remote == nil {
+	if r.Remote == nil || r.Local == nil {
 		return
 	}
 	var under sync.WaitGroup

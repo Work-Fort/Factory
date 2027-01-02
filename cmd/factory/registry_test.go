@@ -4,15 +4,18 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -549,6 +552,7 @@ type objectStore struct {
 	*httptest.Server
 	mu      sync.Mutex
 	objects map[string][]byte
+	parts   map[string]map[int][]byte // of multipart uploads, by their ID
 	leaked  []string
 	// before is asked about each request, if set. It answers with a status to
 	// refuse it, or 0. It may block.
@@ -556,7 +560,7 @@ type objectStore struct {
 }
 
 func newObjectStore(t *testing.T) *objectStore {
-	s := &objectStore{objects: map[string][]byte{}}
+	s := &objectStore{objects: map[string][]byte{}, parts: map[string]map[int][]byte{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.Close)
 	return s
@@ -569,30 +573,58 @@ func (s *objectStore) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A body that was cut off is stored nowhere.
+	sent, err := io.ReadAll(r.Body)
+	if err != nil {
+		w.WriteHeader(400)
+		return
+	}
+	if strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING") {
+		sent = unchunk(sent)
+	}
+	query := r.URL.Query()
+	id := query.Get("uploadId")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer") || r.Header.Get("Authorization") != "" && r.URL.Query().Has("X-Amz-Signature") {
 		s.leaked = append(s.leaked, r.Method+" "+r.URL.Path)
 	}
 	switch from := r.Header.Get("X-Amz-Copy-Source"); {
+	case r.Method == "POST" && query.Has("uploads"):
+		id = strings.ToLower(rand.Text())
+		s.parts[id] = map[int][]byte{}
+		_, _ = io.WriteString(w, "<InitiateMultipartUploadResult><UploadId>"+id+"</UploadId></InitiateMultipartUploadResult>")
+	case id != "" && s.parts[id] == nil:
+		w.WriteHeader(404)
+	case r.Method == "PUT" && id != "":
+		n, _ := strconv.Atoi(query.Get("partNumber"))
+		s.parts[id][n] = sent
+		w.Header().Set("ETag", `"e"`)
+	case r.Method == "POST" && id != "":
+		var whole []byte
+		for n := 1; n <= len(s.parts[id]); n++ {
+			whole = append(whole, s.parts[id][n]...)
+		}
+		s.objects[r.URL.Path] = whole
+		delete(s.parts, id)
+		_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><Bucket>images</Bucket><Key>k</Key><ETag>"e"</ETag></CompleteMultipartUploadResult>`)
+	case r.Method == "DELETE" && id != "":
+		delete(s.parts, id)
+		w.WriteHeader(204)
 	case r.Method == "PUT" && from != "":
 		s.objects[r.URL.Path] = s.objects["/"+strings.TrimPrefix(from, "/")]
 		_, _ = io.WriteString(w, `<CopyObjectResult><ETag>"e"</ETag><LastModified>2026-01-01T00:00:00Z</LastModified></CopyObjectResult>`)
 	case r.Method == "PUT":
-		body, _ := io.ReadAll(r.Body)
-		if strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING") {
-			body = unchunk(body)
-		}
-		s.objects[r.URL.Path] = body
+		s.objects[r.URL.Path] = sent
 		w.Header().Set("ETag", `"e"`)
 	case r.Method == "DELETE":
 		delete(s.objects, r.URL.Path)
 		w.WriteHeader(204)
 	case r.URL.Query().Has("list-type"):
 		out := "<ListBucketResult><IsTruncated>false</IsTruncated>"
-		for name := range s.objects {
-			if key := strings.TrimPrefix(name, "/images/"); strings.HasPrefix(key, r.URL.Query().Get("prefix")) {
-				out += "<Contents><Key>" + key + "</Key><Size>1</Size></Contents>"
+		for _, name := range slices.Sorted(maps.Keys(s.objects)) {
+			if key := strings.TrimPrefix(name, "/images/"); strings.HasPrefix(key, query.Get("prefix")) {
+				out += fmt.Sprintf("<Contents><Key>%s</Key><Size>%d</Size></Contents>", key, len(s.objects[name]))
 			}
 		}
 		_, _ = io.WriteString(w, out+"</ListBucketResult>")
@@ -622,12 +654,14 @@ func unchunk(b []byte) (out []byte) {
 func (s *objectStore) names() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []string
-	for name := range s.objects {
-		out = append(out, name)
-	}
-	slices.Sort(out)
-	return out
+	return slices.Sorted(maps.Keys(s.objects))
+}
+
+// unfinished is how many multipart uploads were neither completed nor aborted.
+func (s *objectStore) unfinished() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.parts)
 }
 
 func TestObjectStorageServesDownloads(t *testing.T) {

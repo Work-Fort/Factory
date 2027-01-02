@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -177,18 +178,26 @@ func (f *factory) start() {
 	if f.cfg.MTLS.Addr != "" {
 		f.mtlsAddr = address()
 	}
+	if err := f.answers(ended, deadline); err != nil {
+		failed(err)
+	}
+}
+
+// answers waits until the daemon does, and fails if it has ended.
+func (f *factory) answers(ended <-chan error, deadline time.Time) error {
+	f.Helper()
 	for {
 		select {
 		case err := <-ended:
-			failed(err)
+			return fmt.Errorf("it ended: %w", err)
 		default:
 		}
 		// Signed in, so that the issuer's keys are there too.
 		if res, err := f.request("GET", f.url+"/api/v1/instance", "Bearer "+f.admin(), nil, nil); err == nil && res.code == 200 {
-			return
+			return nil
 		}
 		if time.Now().After(deadline) {
-			f.Fatal("the daemon doesn't answer")
+			return errors.New("it doesn't answer")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

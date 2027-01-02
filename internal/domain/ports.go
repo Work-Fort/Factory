@@ -366,6 +366,14 @@ type UploadStaging interface {
 	Discard(ctx context.Context, u Upload) error
 }
 
+// RemoteStaging holds the bytes of the uploads that are Remote.
+type RemoteStaging interface {
+	UploadStaging
+	// OpenUpload reads all of an upload, or fails with fs.ErrNotExist if a part of
+	// it is gone.
+	OpenUpload(ctx context.Context, u Upload) (io.ReadCloser, error)
+}
+
 // BlobCommitter turns uploads into blobs.
 type BlobCommitter interface {
 	// Commit moves a complete upload to key, or fails with ErrDigestMismatch. The
@@ -413,14 +421,15 @@ type LocalContent interface {
 
 // RemoteContent is object storage.
 type RemoteContent interface {
-	BlobCommitter
+	RemoteStaging
+	BlobCommitter // also of uploads on the disk
 	BlobSigner
 	// Copy copies an object to the plain path of another blob.
 	Copy(ctx context.Context, from RemoteKey, to BlobKey) error
 	// Read returns a small object, or fails with ErrTooLarge.
 	Read(ctx context.Context, key RemoteKey, limit int64) ([]byte, error)
 	Delete(ctx context.Context, key RemoteKey) error
-	// DeleteRepository deletes every object of every blob in it.
+	// DeleteRepository deletes every object of every blob and upload in it.
 	DeleteRepository(ctx context.Context, ns NamespaceID, repo ImageRepoID) error
 	// Put stores size bytes of r. When it returns early, it sends no more.
 	Put(ctx context.Context, key RemoteKey, size int64, r io.Reader) error

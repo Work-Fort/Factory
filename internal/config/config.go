@@ -32,7 +32,7 @@ type TLS struct {
 	KeyFile  string
 }
 
-// S3 configures object storage. Blobs are kept in DataDir when Endpoint is "".
+// S3 configures object storage. Blobs are only kept in DataDir when Endpoint is "".
 type S3 struct {
 	Endpoint       string
 	PublicEndpoint string
@@ -77,7 +77,7 @@ type Config struct {
 	Addr            string
 	PublicURL       string
 	DB              string
-	DataDir         string
+	DataDir         string // "" to keep nothing on the disk, which needs S3
 	LogLevel        string
 	TLS             TLS
 	S3              S3
@@ -95,7 +95,7 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.Int("port", defaultPort, "port of the bearer-token listener")
 	flags.String("public-url", "", "where clients find the bearer-token listener (default: by the Host header)")
 	flags.String("db", "", "SQLite database file, or postgres:// URL (default <XDG_STATE_HOME>/factory/factory.db)")
-	flags.String("data-dir", "", "directory for blobs and unfinished uploads (default <XDG_STATE_HOME>/factory/data)")
+	flags.String("data-dir", "", "directory for blobs and unfinished uploads (default <XDG_STATE_HOME>/factory/data, or none with --s3-endpoint)")
 	flags.String("tls-cert", "", "server certificate of the bearer-token listener (PEM); empty serves plain HTTP")
 	flags.String("tls-key", "", "key of --tls-cert (PEM)")
 	flags.String("s3-endpoint", "", "URL of S3-compatible storage for blobs; empty keeps them in --data-dir")
@@ -203,7 +203,9 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 		}
 		cfg.BootstrapAdmins = append(cfg.BootstrapAdmins, p)
 	}
-	if cfg.DB == "" || cfg.DataDir == "" {
+	// With object storage the disk is only used if it is asked for.
+	needsDir := cfg.DataDir == "" && cfg.S3.Endpoint == ""
+	if cfg.DB == "" || needsDir {
 		dir, err := xdgDir("XDG_STATE_HOME", ".local/state")
 		if err != nil {
 			return nil, fmt.Errorf("no place for the data, set db and data-dir: %w", err)
@@ -211,7 +213,7 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 		if cfg.DB == "" {
 			cfg.DB = filepath.Join(dir, "factory.db")
 		}
-		if cfg.DataDir == "" {
+		if needsDir {
 			cfg.DataDir = filepath.Join(dir, "data")
 		}
 	}

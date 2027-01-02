@@ -56,11 +56,13 @@ func runDaemon(ctx context.Context, cfg *config.Config, listen listenFunc) (err 
 	if imported {
 		slog.Info("imported bootstrap admins", "count", len(cfg.BootstrapAdmins))
 	}
-	files, err := blobfs.Open(cfg.DataDir)
-	if err != nil {
-		return err
+	var files *blobfs.Store // nil: nothing may be written to the disk
+	if cfg.DataDir != "" {
+		if files, err = blobfs.Open(cfg.DataDir); err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, files.Close()) }()
 	}
-	defer func() { err = errors.Join(err, files.Close()) }()
 
 	// Background work stops, and is waited for, before the stores close.
 	ctx, cancel := context.WithCancel(ctx)
@@ -100,9 +102,13 @@ func runDaemon(ctx context.Context, cfg *config.Config, listen listenFunc) (err 
 		return err
 	}
 	stores := app.Stores{Repos: store, Settings: store, Uploads: store, Blobs: store, Manifests: store, Removals: store, Trash: store,
-		Queue: store, Retention: store, Staging: files, Local: files}
+		Queue: store, Retention: store}
+	var staging blobs3.Staging
+	if files != nil { // or the interfaces would hold a nil pointer
+		stores.Staging, stores.Local, staging = files, files, files
+	}
 	if cfg.S3.Endpoint != "" {
-		objects, err := objectStorage(cfg.S3, files)
+		objects, err := objectStorage(cfg.S3, staging)
 		if err != nil {
 			return err
 		}
@@ -151,7 +157,7 @@ func pageKey(signingKey string) []byte {
 	return mac.Sum(nil)
 }
 
-func objectStorage(cfg config.S3, staging *blobfs.Store) (*blobs3.Store, error) {
+func objectStorage(cfg config.S3, staging blobs3.Staging) (*blobs3.Store, error) {
 	secret, err := os.ReadFile(cfg.SecretKeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("s3-secret-key-file: %w", err)

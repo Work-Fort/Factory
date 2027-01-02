@@ -33,6 +33,34 @@ func TestDefaultsAndEnvironment(t *testing.T) {
 	}
 }
 
+// TestObjectStorageNeedsNoDirectory, and then none is made up.
+func TestObjectStorageNeedsNoDirectory(t *testing.T) {
+	s3 := strings.Fields("--db=postgres://db.example/factory --s3-endpoint=https://s3.example --s3-bucket=b --s3-access-key-id=i --s3-secret-key-file=f")
+	if c, err := load(t, s3...); err != nil || c.DataDir != "" {
+		t.Errorf("%+v, %v", c, err)
+	}
+	if c, err := load(t, append(s3, "--data-dir=/blobs")...); err != nil || c.DataDir != "/blobs" {
+		t.Errorf("%+v, %v", c, err)
+	}
+	// The container image sets it, so it can be taken back.
+	t.Setenv("FACTORY_DATA_DIR", "")
+	if c, err := load(t, s3...); err != nil || c.DataDir != "" {
+		t.Errorf("emptied: %+v, %v", c, err)
+	}
+	// Nor is a home directory needed to start.
+	t.Setenv("HOME", "")
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	AddFlags(flags)
+	if err := flags.Parse(s3); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	if c, err := Load(flags); err != nil || c.DataDir != "" {
+		t.Errorf("without a home: %+v, %v", c, err)
+	}
+}
+
 func TestRefusesHalfSettings(t *testing.T) {
 	s3 := "--s3-endpoint=https://s3.example --s3-bucket=b --s3-access-key-id=i --s3-secret-key-file=f"
 	if _, err := load(t, strings.Fields(s3)...); err != nil {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package blobs3 keeps blobs in an S3-compatible object store, from which
-// clients download them directly by signed links.
+// Package blobs3 keeps blobs and unfinished uploads in an S3-compatible object
+// store, from which clients download blobs directly by signed links. It never
+// writes to the disk.
 package blobs3
 
 import (
@@ -38,7 +39,7 @@ type Config struct {
 	PathStyle      bool
 }
 
-// Staging holds uploads until they are complete.
+// Staging holds the uploads that are not Remote until they are complete.
 type Staging interface {
 	domain.UploadStaging
 	// OpenVerified opens a complete upload whose content has the digest d.
@@ -55,7 +56,8 @@ type Store struct {
 
 var _ domain.RemoteContent = (*Store)(nil)
 
-// New returns a Store. It doesn't connect yet.
+// New returns a Store. It doesn't connect yet. Without staging all uploads have
+// to be Remote.
 func New(cfg Config, staging Staging) (*Store, error) {
 	if cfg.PublicEndpoint == "" {
 		cfg.PublicEndpoint = cfg.Endpoint
@@ -88,11 +90,17 @@ func connect(cfg Config, endpoint string) (*minio.Client, error) {
 	})
 }
 
-func (s *Store) dir(ns domain.NamespaceID, repo domain.ImageRepoID) (string, error) {
+// The areas of the bucket.
+const (
+	blobs   = "blobs"
+	uploads = "uploads"
+)
+
+func (s *Store) dir(area string, ns domain.NamespaceID, repo domain.ImageRepoID) (string, error) {
 	if ns == "" || repo == "" {
 		return "", fmt.Errorf("%w storage ID", domain.ErrInvalid) // or a prefix would match too much
 	}
-	return s.cfg.Prefix + "blobs/" + string(ns) + "/" + string(repo) + "/", nil
+	return s.cfg.Prefix + area + "/" + string(ns) + "/" + string(repo) + "/", nil
 }
 
 func (s *Store) object(k domain.BlobKey) (string, error) {
@@ -100,7 +108,7 @@ func (s *Store) object(k domain.BlobKey) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, err := s.dir(k.NamespaceID, k.RepoID)
+	dir, err := s.dir(blobs, k.NamespaceID, k.RepoID)
 	return dir + d.Algorithm() + "/" + d.Hex(), err
 }
 
@@ -122,7 +130,15 @@ func (s *Store) Commit(ctx context.Context, u domain.Upload, key domain.BlobKey)
 	if err != nil {
 		return err
 	}
-	f, err := s.staging.OpenVerified(ctx, u, key.Digest)
+	var from domain.UploadStaging = s
+	if u.Remote {
+		err = s.join(ctx, u, key.Digest, name)
+	} else {
+		if s.staging == nil {
+			return fmt.Errorf("%w upload: there is no disk for it", domain.ErrInvalid)
+		}
+		from, err = s.staging, s.send(ctx, u, key.Digest, name)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		if info, statErr := s.client.StatObject(ctx, s.cfg.Bucket, name, minio.StatObjectOptions{}); statErr == nil && info.Size == u.Offset {
 			return nil
@@ -131,11 +147,20 @@ func (s *Store) Commit(ctx context.Context, u domain.Upload, key domain.BlobKey)
 	if err != nil {
 		return err
 	}
+	return from.Discard(ctx, u)
+}
+
+// send stores an upload from the disk as the object name.
+func (s *Store) send(ctx context.Context, u domain.Upload, d domain.Digest, name string) error {
+	f, err := s.staging.OpenVerified(ctx, u, d)
+	if err != nil {
+		return err
+	}
 	_, err = s.client.PutObject(ctx, s.cfg.Bucket, name, f, u.Offset, minio.PutObjectOptions{ContentType: "application/octet-stream"})
 	if err := errors.Join(err, f.Close()); err != nil {
 		return fmt.Errorf("store blob: %w", err)
 	}
-	return s.staging.Discard(ctx, u)
+	return nil
 }
 
 // singlePut is the size up to which an object goes in one request.
@@ -233,10 +258,20 @@ func (s *Store) Delete(ctx context.Context, key domain.RemoteKey) error {
 
 // DeleteRepository implements domain.RemoteContent.
 func (s *Store) DeleteRepository(ctx context.Context, ns domain.NamespaceID, repo domain.ImageRepoID) error {
-	dir, err := s.dir(ns, repo)
-	if err != nil {
-		return err
+	for _, area := range []string{blobs, uploads} {
+		dir, err := s.dir(area, ns, repo)
+		if err != nil {
+			return err
+		}
+		if err := s.clear(ctx, dir); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+// clear deletes every object whose name starts with dir.
+func (s *Store) clear(ctx context.Context, dir string) error {
 	ctx, cancel := context.WithCancel(ctx) // ends the listing when returning early
 	defer cancel()
 	for o := range s.client.ListObjects(ctx, s.cfg.Bucket, minio.ListObjectsOptions{Prefix: dir, Recursive: true}) {
@@ -247,7 +282,7 @@ func (s *Store) DeleteRepository(ctx context.Context, ns domain.NamespaceID, rep
 			return err
 		}
 	}
-	return nil
+	return ctx.Err() // the listing may just end then
 }
 
 // SignedURL implements domain.BlobSigner.
